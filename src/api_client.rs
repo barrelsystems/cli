@@ -1,9 +1,10 @@
+use crate::http_client::{HttpClient, read_error_body};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// `POST /projects/:projectId/releases`, authenticated by
-/// `Authorization: Bearer <application credential>` plus an optional
-/// `idempotency-key` header. The only step that ever calls Barrel's API.
+/// `Authorization: Bearer <session or service token>` plus an optional
+/// `idempotency-key` header. See `device_auth.rs` for the sign-in API calls.
 pub trait ReleaseApiClient {
     fn create_release(&self, request: &CreateReleaseRequest) -> Result<Release, ApiClientError>;
 }
@@ -40,8 +41,8 @@ pub struct CreateReleasePayload {
 #[derive(Debug, Clone)]
 pub struct CreateReleaseRequest {
     pub project_id: String,
-    /// The raw `brl_app_...` credential; the client adds the `Bearer ` prefix.
-    pub credential: String,
+    /// The resolved session or service token; the client adds the `Bearer ` prefix.
+    pub bearer_token: String,
     pub idempotency_key: Option<String>,
     pub payload: CreateReleasePayload,
 }
@@ -83,15 +84,13 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
 }
 
 pub struct HttpReleaseApiClient {
-    base_url: String,
-    http: reqwest::blocking::Client,
+    http: HttpClient,
 }
 
 impl HttpReleaseApiClient {
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
-            base_url: base_url.into(),
-            http: reqwest::blocking::Client::new(),
+            http: HttpClient::new(base_url),
         }
     }
 
@@ -99,16 +98,15 @@ impl HttpReleaseApiClient {
         &self,
         request: &CreateReleaseRequest,
     ) -> reqwest::Result<reqwest::blocking::Response> {
-        let url = format!(
-            "{}/projects/{}/releases",
-            self.base_url.trim_end_matches('/'),
-            request.project_id
-        );
+        let url = self
+            .http
+            .url(&format!("/projects/{}/releases", request.project_id));
 
         let mut builder = self
             .http
+            .inner
             .post(&url)
-            .header("Authorization", format!("Bearer {}", request.credential))
+            .header("Authorization", format!("Bearer {}", request.bearer_token))
             .json(&request.payload);
 
         if let Some(key) = &request.idempotency_key {
@@ -135,11 +133,8 @@ impl ReleaseApiClient for HttpReleaseApiClient {
                         std::thread::sleep(delay);
                         continue;
                     }
-                    let body = response.text().unwrap_or_default();
-                    return Err(ApiClientError::Rejected {
-                        status: status.as_u16(),
-                        body,
-                    });
+                    let (status, body) = read_error_body(response);
+                    return Err(ApiClientError::Rejected { status, body });
                 }
                 Err(err) => {
                     let network_errors_are_always_retryable = true;
@@ -290,7 +285,7 @@ mod http_retry_tests {
     fn sample_request() -> CreateReleaseRequest {
         CreateReleaseRequest {
             project_id: "proj_123".to_string(),
-            credential: "brl_app_test".to_string(),
+            bearer_token: "brl_service_test".to_string(),
             idempotency_key: Some("idem_abc".to_string()),
             payload: CreateReleasePayload {
                 channel_id: "chn_stable".to_string(),

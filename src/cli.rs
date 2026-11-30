@@ -31,8 +31,10 @@ pub enum OutputFormat {
 pub enum Commands {
     /// Release-related commands.
     Release(Box<ReleaseCmd>),
-    /// Preview the sign-in experience. Creates no session; credentials remain env-var-only.
+    /// Sign in via your browser; stores a long-lived session for `release create` to use.
     Login,
+    /// Clear the local session and attempt server revocation; warns if unreachable.
+    Logout,
 }
 
 #[derive(Args, Debug)]
@@ -82,7 +84,7 @@ pub struct ReleaseCreateArgs {
     /// Path to `barrel.jsonc`. Defaults to `./barrel.jsonc`.
     #[arg(long, default_value = "barrel.jsonc")]
     pub config: PathBuf,
-    /// Validate everything (config, credential, artifact, checksum, payload
+    /// Validate everything (config, service token, artifact, checksum, payload
     /// shape) without actually calling Barrel's API.
     #[arg(long = "dry-run")]
     pub dry_run: bool,

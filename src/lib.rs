@@ -3,9 +3,12 @@ pub mod checksum;
 pub mod cli;
 mod command_hint;
 pub mod config;
+mod device_auth;
 pub mod exit_code;
+mod http_client;
 pub mod login;
 mod release;
+mod session;
 mod terminal;
 
 pub use command_hint::command_hint;
@@ -36,6 +39,8 @@ pub enum RunError {
     #[error(transparent)]
     Api(#[from] api_client::ApiClientError),
     #[error(transparent)]
+    Login(#[from] login::LoginError),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
     #[error("failed to serialize output as JSON: {0}")]
     Json(#[from] serde_json::Error),
@@ -46,9 +51,29 @@ impl RunError {
         match self {
             Self::Config(_) => ExitCode::ConfigValidation,
             Self::Api(_) => ExitCode::ApiNetwork,
+            Self::Login(err) => err.exit_code(),
             Self::Io(_) | Self::Json(_) => ExitCode::Generic,
         }
     }
+}
+
+/// Session auth, if signed in, otherwise the env-var service token --
+/// never both, and a session is checked first so a developer who has run
+/// `barrel login` doesn't also need `BARREL_SERVICE_TOKEN` set.
+fn resolve_bearer_token(store: &dyn session::SessionStore) -> Result<String, RunError> {
+    if let Some(stored) = store
+        .load()
+        .as_deref()
+        .and_then(session::StoredSession::decode)
+    {
+        return Ok(stored.key);
+    }
+    config::read_service_token().map_err(|_| {
+        RunError::Config(format!(
+            "not signed in and {} is not set -- run `barrel login` or set this environment variable",
+            config::SERVICE_TOKEN_ENV_VAR
+        ))
+    })
 }
 
 fn api_base_url() -> String {
@@ -76,28 +101,32 @@ fn run_inner(cli: Cli) -> Result<(), RunError> {
             if output == OutputFormat::Json {
                 println!(
                     "{}",
-                    serde_json::json!({"name": "barrel", "version": env!("CARGO_PKG_VERSION"), "commands": ["release create", "login"]})
+                    serde_json::json!({"name": "barrel", "version": env!("CARGO_PKG_VERSION"), "commands": ["release create", "login", "logout"]})
                 );
             } else {
                 terminal.introduction("Release control", concat!("v", env!("CARGO_PKG_VERSION")));
                 println!("{QUICKSTART}");
             }
+
             Ok(())
         }
         Some(Commands::Login) => {
-            login::run(terminal, output);
+            let api = device_auth::HttpDeviceAuthApiClient::new(api_base_url());
+            let store = session::KeychainSessionStore;
+            login::run(&api, &store, terminal, output)?;
+            Ok(())
+        }
+        Some(Commands::Logout) => {
+            let api = device_auth::HttpDeviceAuthApiClient::new(api_base_url());
+            let store = session::KeychainSessionStore;
+            login::logout(&api, &store, output)?;
             Ok(())
         }
         Some(Commands::Release(cmd)) => match cmd.command {
             ReleaseCommands::Create(args) => {
                 let config =
                     config::load(&args.config).map_err(|e| RunError::Config(e.to_string()))?;
-                let credential = config::read_credential().map_err(|_| {
-                    RunError::Config(format!(
-                        "{} is not set -- the CLI reads its credential only from this environment variable",
-                        config::CREDENTIAL_ENV_VAR
-                    ))
-                })?;
+                let bearer_token = resolve_bearer_token(&session::KeychainSessionStore)?;
 
                 let api = api_client::HttpReleaseApiClient::new(api_base_url());
                 terminal.heading(
@@ -112,7 +141,7 @@ fn run_inner(cli: Cli) -> Result<(), RunError> {
                     ),
                 );
                 terminal.note("Your artifact stays at its existing URL.\n");
-                release::create_release(&api, &config, credential, args, output, terminal)
+                release::create_release(&api, &config, bearer_token, args, output, terminal)
             }
         },
     }

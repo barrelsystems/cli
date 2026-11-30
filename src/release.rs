@@ -17,7 +17,7 @@ fn generate_idempotency_key() -> String {
 }
 
 /// What `--dry-run` reports instead of calling the API -- everything that
-/// would be sent, minus the credential, which is never printed.
+/// would be sent, minus the bearer token, which is never printed.
 #[derive(Serialize)]
 struct DryRunPreview<'a> {
     #[serde(rename = "projectId")]
@@ -33,7 +33,7 @@ struct DryRunPreview<'a> {
 pub fn create_release(
     api: &dyn ReleaseApiClient,
     config: &BarrelConfig,
-    credential: String,
+    bearer_token: String,
     args: ReleaseCreateArgs,
     output: OutputFormat,
     terminal: Terminal,
@@ -75,7 +75,7 @@ pub fn create_release(
 
     let request = api_client::CreateReleaseRequest {
         project_id,
-        credential,
+        bearer_token,
         idempotency_key: Some(idempotency_key),
         payload: api_client::CreateReleasePayload {
             channel_id,
@@ -165,7 +165,7 @@ mod tests {
     fn create_release(
         api: &dyn ReleaseApiClient,
         config: &BarrelConfig,
-        credential: String,
+        bearer_token: String,
         args: ReleaseCreateArgs,
         output: OutputFormat,
     ) -> Result<(), RunError> {
@@ -174,7 +174,7 @@ mod tests {
             no_color: true,
             no_motion: true,
         });
-        super::create_release(api, config, credential, args, output, terminal)
+        super::create_release(api, config, bearer_token, args, output, terminal)
     }
 
     fn write_fake_artifact() -> tempfile::NamedTempFile {
@@ -209,7 +209,7 @@ mod tests {
         create_release(
             &api,
             &BarrelConfig::default(),
-            "brl_app_test".to_string(),
+            "brl_service_test".to_string(),
             args(artifact.path()),
             OutputFormat::Text,
         )
@@ -231,7 +231,7 @@ mod tests {
         create_release(
             &api,
             &BarrelConfig::default(),
-            "brl_app_test".to_string(),
+            "brl_service_test".to_string(),
             args(artifact.path()),
             OutputFormat::Text,
         )
@@ -257,7 +257,7 @@ mod tests {
         create_release(
             &api,
             &config,
-            "brl_app_test".to_string(),
+            "brl_service_test".to_string(),
             input,
             OutputFormat::Text,
         )
@@ -279,7 +279,7 @@ mod tests {
         let result = create_release(
             &api,
             &BarrelConfig::default(),
-            "brl_app_test".to_string(),
+            "brl_service_test".to_string(),
             input,
             OutputFormat::Text,
         );
@@ -299,7 +299,7 @@ mod tests {
         create_release(
             &api,
             &BarrelConfig::default(),
-            "brl_app_test".to_string(),
+            "brl_service_test".to_string(),
             input,
             OutputFormat::Text,
         )
@@ -320,7 +320,7 @@ mod tests {
         let result = create_release(
             &api,
             &BarrelConfig::default(),
-            "brl_app_test".to_string(),
+            "brl_service_test".to_string(),
             input,
             OutputFormat::Text,
         );
@@ -333,7 +333,7 @@ mod tests {
     fn next_command_hint_carries_over_version_channel_and_project_id() {
         let request = api_client::CreateReleaseRequest {
             project_id: "proj_123".to_string(),
-            credential: "brl_app_test".to_string(),
+            bearer_token: "brl_service_test".to_string(),
             idempotency_key: None,
             payload: api_client::CreateReleasePayload {
                 channel_id: "stable".to_string(),
@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn render_dry_run_json_never_contains_the_credential() {
+    fn render_dry_run_json_never_contains_the_service_token() {
         let payload = sample_payload();
         let preview = DryRunPreview {
             project_id: "proj_123",
@@ -379,12 +379,12 @@ mod tests {
         };
 
         let rendered = render_dry_run(&preview, OutputFormat::Json).unwrap();
-        assert!(!rendered.contains("brl_app_test"));
+        assert!(!rendered.contains("brl_service_test"));
         assert!(rendered.contains("\"projectId\":\"proj_123\""));
     }
 
     #[test]
-    fn render_dry_run_text_never_contains_the_credential_and_suggests_dropping_the_flag() {
+    fn render_dry_run_text_never_contains_the_service_token_and_suggests_dropping_the_flag() {
         let payload = sample_payload();
         let preview = DryRunPreview {
             project_id: "proj_123",
@@ -393,7 +393,7 @@ mod tests {
         };
 
         let rendered = render_dry_run(&preview, OutputFormat::Text).unwrap();
-        assert!(!rendered.contains("brl_app_test"));
+        assert!(!rendered.contains("brl_service_test"));
         assert!(rendered.contains("Nothing was sent"));
         assert!(rendered.contains("drop --dry-run"));
     }
@@ -409,7 +409,7 @@ mod tests {
         };
         let request = api_client::CreateReleaseRequest {
             project_id: "proj_123".to_string(),
-            credential: "brl_app_test".to_string(),
+            bearer_token: "brl_service_test".to_string(),
             idempotency_key: None,
             payload: api_client::CreateReleasePayload {
                 channel_id: "stable".to_string(),
@@ -422,7 +422,7 @@ mod tests {
         let rendered = render_success(&release, &request, OutputFormat::Json).unwrap();
         assert!(!rendered.contains("Created release"));
         assert!(!rendered.contains("Next:"));
-        assert!(!rendered.contains("brl_app_test"));
+        assert!(!rendered.contains("brl_service_test"));
         let parsed: api_client::Release = serde_json::from_str(&rendered).unwrap();
         assert_eq!(parsed.id, "rel_1");
     }

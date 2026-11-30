@@ -52,10 +52,26 @@ cargo install --path .
 
 This installs the `barrel` binary via Cargo.
 
+## Sign in
+
+Run `barrel login` once per machine to sign in interactively through your
+browser. It stores a long-lived session -- the OS keychain where available,
+otherwise a permission-restricted local file -- that `barrel release create`
+then uses automatically; no `BARREL_SERVICE_TOKEN` needed for manual, local
+use. `barrel logout` clears local sign-in and attempts server revocation.
+If Barrel is unreachable, it warns that remote revocation was not confirmed;
+revoke the Session from account settings to invalidate any copied bearer.
+
+CI/automation should keep using `BARREL_SERVICE_TOKEN` directly --
+`barrel login` is for a developer's own interactive use, not a CI secret.
+Set `BARREL_SESSION_FILE` to a path to force file-based session storage and
+skip the OS keychain entirely (useful in containers with no keychain
+backend).
+
 ## Quickstart
 
 ```
-export BARREL_CREDENTIAL=brl_app_...
+export BARREL_SERVICE_TOKEN=brl_service_...
 
 barrel release create \
   --artifact ./dist/MyApp-1.2.3.dmg \
@@ -68,7 +84,7 @@ barrel release create \
   --url https://cdn.example.com/MyApp-1.2.3.dmg
 ```
 
-Add `--dry-run` to validate everything (config, credential, artifact,
+Add `--dry-run` to validate everything (config, service token, artifact,
 checksum, payload shape) without calling the API. Add `--output json` to
 get machine-readable output for scripting.
 
@@ -79,8 +95,8 @@ flags that don't change release to release:
 
 ```jsonc
 {
-  // Settings here are flag-overridable; the credential is never read
-  // from this file -- it's env-var-only, via BARREL_CREDENTIAL.
+  // Settings here are flag-overridable; the service token is never read
+  // from this file -- it's env-var-only, via BARREL_SERVICE_TOKEN.
   "projectId": "proj_abc123",
   "defaultChannel": "stable"
 }
