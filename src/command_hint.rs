@@ -1,6 +1,4 @@
-/// Anticipated wrong top-level commands, mapped to the real one -- muscle
-/// memory from similarly-named verbs in other common command-line tools,
-/// not a general fuzzy match. Grow this as real mistakes surface.
+/// Explicit aliases for anticipated command mistakes; unknown input is never guessed.
 const COMMAND_HINTS: &[(&str, &str)] = &[
     ("publish", "barrel release create"),
     ("push", "barrel release create"),
@@ -8,9 +6,7 @@ const COMMAND_HINTS: &[(&str, &str)] = &[
     ("register", "barrel release create"),
 ];
 
-/// Looks up a hint for an unrecognized top-level command the user actually
-/// typed. Returns `None` for anything not in the table -- this is a lookup
-/// of specific, anticipated mistakes, not general intent inference.
+/// Suggests a command only when the input matches a known mistake.
 #[must_use]
 pub fn command_hint(invalid: &str) -> Option<&'static str> {
     COMMAND_HINTS

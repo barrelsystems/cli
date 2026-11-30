@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::path::Path;
 
 /// `barrel.jsonc`'s own shape: settings a developer commits, each also
-/// flag-overridable at the CLI layer. The credential is deliberately
+/// flag-overridable at the CLI layer. The service token is deliberately
 /// absent -- it's env-var-only, never read from or written to this file.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BarrelConfig {
@@ -48,12 +48,12 @@ pub fn load(path: &Path) -> Result<BarrelConfig, ConfigError> {
     })
 }
 
-/// The name of the environment variable `barrel` reads its credential from.
+/// The name of the environment variable `barrel` reads its service token from.
 /// Never read from `barrel.jsonc`, and never persisted to disk.
-pub const CREDENTIAL_ENV_VAR: &str = "BARREL_CREDENTIAL";
+pub const SERVICE_TOKEN_ENV_VAR: &str = "BARREL_SERVICE_TOKEN";
 
-pub fn read_credential() -> Result<String, std::env::VarError> {
-    std::env::var(CREDENTIAL_ENV_VAR)
+pub fn read_service_token() -> Result<String, std::env::VarError> {
+    std::env::var(SERVICE_TOKEN_ENV_VAR)
 }
 
 #[cfg(test)]
