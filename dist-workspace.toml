@@ -1,0 +1,19 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+ci = []
+hosting = ["github"]
+installers = ["npm", "homebrew"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+unix-archive = ".tar.gz"
+windows-archive = ".zip"
+checksum = "sha256"
+npm-scope = "@barrel-kit"
+npm-package = "cli"
+tap = "barrelsystems/homebrew-tap"
+formula = "barrel"
+publish-prereleases = true
+# The repository owns approval and publication; dist generates the same package artifacts.
+publish-jobs = ["homebrew"]

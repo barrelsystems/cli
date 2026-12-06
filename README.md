@@ -31,7 +31,36 @@ you already put it.
 
 ## Install
 
-No tagged binary release yet — build from source:
+Install the early-access beta:
+
+```sh
+npm install -g @barrel-kit/cli@0.1.0-beta.1
+```
+
+Or run without a global installation:
+
+```sh
+npx @barrel-kit/cli@0.1.0-beta.1 --help
+```
+
+Both use the native executable; Node is needed only for the npm installation path.
+For Homebrew during early access:
+
+```sh
+brew install barrelsystems/tap/barrel
+```
+
+The formula is named `barrel`, with no beta suffix. It lives in our first-party
+tap; the short, setup-free `brew install barrel` requires official catalog acceptance.
+
+Versioned `.tar.gz` archives for macOS (Apple Silicon/Intel) and Linux (x64/ARM64),
+and `.zip` archives for Windows x64, are attached to
+[GitHub Releases](https://github.com/barrelsystems/cli/releases).
+Verify an archive against its accompanying SHA-256 checksum, extract it, and add
+the executable's directory to `PATH`. Linux archives target GNU/glibc, not Alpine/musl.
+Native Windows/Linux installation compatibility is still being verified during early access.
+
+To build from source instead:
 
 ```sh
 git clone https://github.com/barrelsystems/cli
@@ -39,7 +68,19 @@ cd cli
 cargo install --path .
 ```
 
-This installs the `barrel` binary via Cargo.
+The CLI is not published on crates.io. Every installation path provides `barrel`.
+
+## Update notices
+
+Interactive text commands check the public release feed at most once per day,
+including failed checks. The optional lookup never delays command completion.
+Set `BARREL_NO_UPDATE_CHECK=1` to disable it entirely. CI, JSON output, redirected
+output and noninteractive terminals do not perform the check.
+
+A beta installation can suggest newer betas or stable releases; stable installations
+never suggest prereleases. The notice links to the exact release. Update through
+your original package manager or replace a downloaded executable yourself;
+Barrel never replaces its own binary.
 
 ## Authentication
 
