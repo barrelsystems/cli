@@ -1,19 +1,17 @@
-# barrel
+# Barrel CLI
 
-A standalone CLI that registers a release with [Barrel](https://barrel.codes)
-for a desktop-app artifact your own pipeline has already built, signed, and
-hosted.
+[![CI](https://github.com/barrelsystems/cli/actions/workflows/ci.yml/badge.svg)](https://github.com/barrelsystems/cli/actions/workflows/ci.yml)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-## Problem
-
-Once you've built, signed, and hosted a release artifact through your own
-existing pipeline (electron-builder, Tauri, Sparkle, or anything else),
-Barrel has no way to know a release happened unless you tell it — there's no
-wired path from "I just shipped a release" to Barrel's release-creation API.
+Registers a release with Barrel for a desktop-app artifact your own pipeline
+has already built, signed, and hosted.
 
 ## What it does
 
-One real command: `barrel release create`. It computes the artifact's
+Once you've built, signed, and hosted a release artifact through your own
+existing pipeline (electron-builder, Tauri, Sparkle, or anything else),
+Barrel has no way to know a release happened unless you tell it. One real
+command, `barrel release create`, closes that gap: it computes the artifact's
 checksum and calls Barrel's release-creation API with that checksum plus the
 release's metadata — platform, architecture, format, version, channel,
 artifact URL — nothing else.
@@ -23,28 +21,19 @@ or hosts anything. Your own pipeline stays the sole owner of building,
 signing, and hosting; `barrel` only ever makes one HTTP call to tell Barrel
 that a release exists.
 
-## Why this doesn't change your trust model
+## Trust model
 
 Your signing-key custody line stays exactly where it already is. Barrel's
 servers never hold a signing key and never host a binary or a manifest —
 `barrel` only sends metadata and a checksum of a file that stays wherever
 you already put it.
 
-## Not in scope (yet)
-
-Signing orchestration and update-manifest generation were both considered
-for this CLI and deliberately left out for now — not because they're not
-useful, but because building either without Barrel also owning artifact
-storage would mean a locally-generated file you'd still have to transport
-yourself, which would need reworking the moment that changes. Your
-pipeline's own framework tooling (electron-builder, Tauri, Sparkle) remains
-the right place for both today.
 
 ## Install
 
 No tagged binary release yet — build from source:
 
-```
+```sh
 git clone https://github.com/barrelsystems/cli
 cd cli
 cargo install --path .
@@ -52,25 +41,25 @@ cargo install --path .
 
 This installs the `barrel` binary via Cargo.
 
-## Sign in
+## Authentication
 
 Run `barrel login` once per machine to sign in interactively through your
-browser. It stores a long-lived session -- the OS keychain where available,
-otherwise a permission-restricted local file -- that `barrel release create`
+browser. It stores a long-lived session — the OS keychain where available,
+otherwise a permission-restricted local file — that `barrel release create`
 then uses automatically; no `BARREL_SERVICE_TOKEN` needed for manual, local
 use. `barrel logout` clears local sign-in and attempts server revocation.
 If Barrel is unreachable, it warns that remote revocation was not confirmed;
-revoke the Session from account settings to invalidate any copied bearer.
+revoke the session from account settings to invalidate any copied bearer.
 
-CI/automation should keep using `BARREL_SERVICE_TOKEN` directly --
+CI/automation should keep using `BARREL_SERVICE_TOKEN` directly —
 `barrel login` is for a developer's own interactive use, not a CI secret.
 Set `BARREL_SESSION_FILE` to a path to force file-based session storage and
 skip the OS keychain entirely (useful in containers with no keychain
 backend).
 
-## Quickstart
+## Quick start
 
-```
+```sh
 export BARREL_SERVICE_TOKEN=brl_service_...
 
 barrel release create \
@@ -85,22 +74,34 @@ barrel release create \
 ```
 
 Add `--dry-run` to validate everything (config, service token, artifact,
-checksum, payload shape) without calling the API. Add `--output json` to
-get machine-readable output for scripting.
+checksum, payload shape) without calling the API. Add `--output json` to get
+machine-readable output for scripting.
 
-### `barrel.jsonc`
+## Configuration
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `BARREL_SERVICE_TOKEN` | Required unless signed in | CI/automation credential. Never read from `barrel.jsonc`. |
+| `projectId` (`barrel.jsonc`) | None | Default `--project-id`, flag-overridable. |
+| `defaultChannel` (`barrel.jsonc`) | None | Default `--channel`, flag-overridable. |
 
 Commit a `barrel.jsonc` next to where you run `barrel` to avoid repeating
 flags that don't change release to release:
 
 ```jsonc
 {
-  // Settings here are flag-overridable; the service token is never read
-  // from this file -- it's env-var-only, via BARREL_SERVICE_TOKEN.
   "projectId": "proj_abc123",
   "defaultChannel": "stable"
 }
 ```
+
+## Server retry instructions
+
+Release creation retries network failures and server errors up to three attempts.
+For server errors, a valid `Retry-After` delay or HTTP date is a minimum wait.
+Waits longer than 30 seconds return an error with the retry instruction so the
+caller can reschedule the command. Client errors, including HTTP 429, are not
+retried automatically; their retry instruction is included in the error output.
 
 ## Exit codes
 

@@ -15,6 +15,7 @@ name = "barrel"
 path = "src/main.rs"
 
 [dependencies]
+httpdate = "1.0.3"
 indicatif = { version = "0.18.6", default-features = false }
 clap = { version = "4.5.37", features = ["derive"] }
 serde = { version = "1.0.219", features = ["derive"] }
