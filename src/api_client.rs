@@ -1,6 +1,6 @@
-use crate::http_client::{HttpClient, read_error_body};
+use crate::http_client::{HttpClient, read_error_body, retry_after_delay};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// `POST /projects/:projectId/releases`, authenticated by
 /// `Authorization: Bearer <session or service token>` plus an optional
@@ -69,6 +69,8 @@ pub enum ApiClientError {
 
 const MAX_ATTEMPTS: u32 = 3;
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
+// A long server-requested wait returns control to the caller rather than blocking a CI job.
+const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 
 /// Delay before the next attempt, or `None` if this outcome shouldn't be
 /// retried at all. `attempt` is 1-based (the attempt that just finished).
@@ -130,9 +132,16 @@ impl ReleaseApiClient for HttpReleaseApiClient {
                 Ok(response) => {
                     let status = response.status();
                     if let Some(delay) = retry_delay(attempt, is_retryable_status(status)) {
-                        std::thread::sleep(delay);
-                        continue;
+                        let delay = delay.max(
+                            retry_after_delay(&response, SystemTime::now()).unwrap_or_default(),
+                        );
+
+                        if delay <= MAX_RETRY_WAIT {
+                            std::thread::sleep(delay);
+                            continue;
+                        }
                     }
+
                     let (status, body) = read_error_body(response);
                     return Err(ApiClientError::Rejected { status, body });
                 }
@@ -142,6 +151,7 @@ impl ReleaseApiClient for HttpReleaseApiClient {
                         std::thread::sleep(delay);
                         continue;
                     }
+
                     return Err(ApiClientError::Network(err));
                 }
             }
@@ -235,21 +245,32 @@ mod http_retry_tests {
     /// connections with each given status in turn, and reports the
     /// `idempotency-key` header it received on each one.
     fn spawn_fake_server(responses: Vec<u16>) -> (String, mpsc::Receiver<Option<String>>) {
+        spawn_fake_server_with_headers(responses.into_iter().map(|status| (status, None)).collect())
+    }
+
+    fn spawn_fake_server_with_headers(
+        responses: Vec<(u16, Option<&'static str>)>,
+    ) -> (String, mpsc::Receiver<Option<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
 
         std::thread::spawn(move || {
-            for status in responses {
+            for (status, retry_after) in responses {
                 let (stream, _) = listener.accept().unwrap();
-                tx.send(handle_one_request(stream, status)).unwrap();
+                tx.send(handle_one_request(stream, status, retry_after))
+                    .unwrap();
             }
         });
 
         (format!("http://{addr}"), rx)
     }
 
-    fn handle_one_request(stream: TcpStream, status: u16) -> Option<String> {
+    fn handle_one_request(
+        stream: TcpStream,
+        status: u16,
+        retry_after: Option<&str>,
+    ) -> Option<String> {
         let mut reader = BufReader::new(stream.try_clone().unwrap());
         let mut idempotency_key = None;
         let mut content_length = 0usize;
@@ -273,8 +294,11 @@ mod http_retry_tests {
         reader.read_exact(&mut body).unwrap();
 
         let payload = r#"{"id":"rel_1","channelId":"chn","version":"1.0.0","releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#;
+        let header = retry_after
+            .map(|value| format!("Retry-After: {value}\r\n"))
+            .unwrap_or_default();
         let response = format!(
-            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+            "HTTP/1.1 {status} X\r\n{header}Content-Length: {}\r\nConnection: close\r\n\r\n{payload}",
             payload.len()
         );
         (&mut &stream).write_all(response.as_bytes()).unwrap();
@@ -321,5 +345,36 @@ mod http_retry_tests {
 
         assert_eq!(rx.recv().unwrap(), Some("idem_abc".to_string()));
         assert!(rx.recv().is_err(), "a second request was made for a 4xx");
+    }
+
+    #[test]
+    fn returns_long_retry_hints_without_retrying_early_or_blocking_the_caller() {
+        for status in [429, 503] {
+            let (base_url, rx) = spawn_fake_server_with_headers(vec![(status, Some("60"))]);
+            let client = HttpReleaseApiClient::new(base_url);
+            let error = client.create_release(&sample_request()).unwrap_err();
+
+            assert!(
+                matches!(&error, ApiClientError::Rejected { status: actual, .. } if *actual == status)
+            );
+            assert!(error.to_string().contains("Retry after 60 seconds."));
+            assert_eq!(rx.recv().unwrap(), Some("idem_abc".to_string()));
+            assert!(
+                rx.recv().is_err(),
+                "a request was retried before the server allowed it"
+            );
+        }
+    }
+
+    #[test]
+    fn honors_a_short_server_wait_before_replaying_the_same_release_request() {
+        let (base_url, rx) = spawn_fake_server_with_headers(vec![(503, Some("2")), (200, None)]);
+        let client = HttpReleaseApiClient::new(base_url);
+        let started = std::time::Instant::now();
+
+        assert!(client.create_release(&sample_request()).is_ok());
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert_eq!(rx.recv().unwrap(), Some("idem_abc".to_string()));
+        assert_eq!(rx.recv().unwrap(), Some("idem_abc".to_string()));
     }
 }
