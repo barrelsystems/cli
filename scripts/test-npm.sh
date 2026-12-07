@@ -17,6 +17,11 @@ set -euo pipefail
 printf '%s\n' "$*" >> "$NPM_TEST_DIR/commands"
 
 if [[ "$1" == publish ]]; then
+  case "$2" in
+    /*|./*|../*) ;;
+    *) echo 'Ambiguous npm archive path' >&2; exit 1 ;;
+  esac
+
   printf '%s\n' "$EXPECTED_INTEGRITY" > "$NPM_TEST_DIR/integrity"
 elif [[ -f "$NPM_TEST_DIR/failure" ]]; then
   cat "$NPM_TEST_DIR/failure"
@@ -29,7 +34,7 @@ else
 fi
 MOCK
 chmod +x "$temporary/bin/npm"
-bash "$scripts/publish-npm.sh" "$temporary/package.tgz" @example/cli 0.1.0-beta.1
+(cd "$temporary" && bash "$scripts/publish-npm.sh" package.tgz @example/cli 0.1.0-beta.1)
 grep -Fq -- '--provenance --ignore-scripts --tag beta' "$temporary/commands"
 : > "$temporary/commands"
 bash "$scripts/publish-npm.sh" "$temporary/package.tgz" @example/cli 0.1.0-beta.1

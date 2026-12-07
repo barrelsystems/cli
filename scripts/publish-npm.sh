@@ -2,6 +2,7 @@
 set -euo pipefail
 
 archive=${1:?Usage: publish-npm.sh archive package version}
+archive="$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")"
 package=${2:?Usage: publish-npm.sh archive package version}
 version=${3:?Usage: publish-npm.sh archive package version}
 temporary=$(mktemp -d)
