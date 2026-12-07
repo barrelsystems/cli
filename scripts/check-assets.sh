@@ -18,7 +18,7 @@ jq -r '[.artifacts[] | select(.kind == "executable-zip") | .target_triples[]] | 
 jq -r '[.artifacts[] | select(.kind == "executable-zip") | .target_triples[]] | unique[]' "$manifest" > "$temporary/built-targets"
 cmp "$temporary/planned-targets" "$temporary/built-targets" || { echo 'Native target matrix differs from configuration' >&2; exit 1; }
 jq -er '.artifacts | keys[]' "$temporary/plan.json" > "$temporary/expected"
-printf '%s\n' dist-manifest.json >> "$temporary/expected"
+printf '%s\n' dist-manifest.json barrel-cli-installer.sh barrel-cli-installer.ps1 barrel-cli-installer.sh.sha256 barrel-cli-installer.ps1.sha256 >> "$temporary/expected"
 
 while IFS= read -r archive; do
   [[ "$archive" == "$(basename "$archive")" ]] || { echo 'Invalid artifact path' >&2; exit 1; }
@@ -31,7 +31,14 @@ tar -xOzf "$directory/$name-npm-package.tar.gz" package/package.json > "$tempora
 jq -e --arg version "$version" '.name == "@barrel-kit/cli" and .version == $version' "$temporary/package.json" > /dev/null
 [[ $(grep -c 'sha256 "' "$directory/barrel.rb") -eq 4 ]] || { echo 'Homebrew formula is missing target checksums' >&2; exit 1; }
 
+for installer in barrel-cli-installer.sh barrel-cli-installer.ps1; do
+  actual=$(openssl dgst -sha256 -r "$directory/$installer" | cut -d ' ' -f 1)
+  read -r recorded _ < "$directory/$installer.sha256"
+  [[ "$actual" == "$recorded" ]] || { echo "Checksum mismatch: $installer" >&2; exit 1; }
+done
+
 while IFS= read -r target; do
+
   rm -f "$directory/$target-dist-manifest.json"
 done < <(jq -r '[.artifacts[] | select(.kind == "executable-zip") | .target_triples[]] | unique[]' "$manifest")
 

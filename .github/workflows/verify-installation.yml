@@ -1,0 +1,80 @@
+name: Verify published installation
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published CLI version expected at every installation endpoint
+        required: true
+        default: 0.1.0-beta.1
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
+    runs-on: ${{ matrix.runner }}
+    env:
+      EXPECTED_VERSION: ${{ inputs.version }}
+      BARREL_NO_UPDATE_CHECK: '1'
+    steps:
+      - name: Install from first-party shell endpoint
+        if: runner.os != 'Windows'
+        env:
+          BARREL_INSTALL_DIR: ${{ runner.temp }}/barrel-install
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://barrel.codes/install.sh | sh
+          test "$("$BARREL_INSTALL_DIR/barrel" --version)" = "barrel $EXPECTED_VERSION"
+          "$BARREL_INSTALL_DIR/barrel" --help
+      - name: Install from first-party PowerShell endpoint
+        if: runner.os == 'Windows'
+        env:
+          BARREL_INSTALL_DIR: ${{ runner.temp }}/barrel-install
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          irm https://barrel.codes/install.ps1 | iex
+          $binary = Join-Path $env:BARREL_INSTALL_DIR 'barrel.exe'
+          $version = & $binary --version
+
+          if ($LASTEXITCODE -ne 0 -or $version -ne "barrel $env:EXPECTED_VERSION") {
+            throw "Unexpected installed version: $version"
+          }
+
+          & $binary --help
+
+          if ($LASTEXITCODE -ne 0) { throw 'Installed executable failed' }
+      - name: Remove standalone installation
+        if: always()
+        shell: bash
+        env:
+          BARREL_INSTALL_DIR: ${{ runner.temp }}/barrel-install
+        run: rm -rf "$BARREL_INSTALL_DIR"
+
+  homebrew:
+    runs-on: macos-15
+    env:
+      EXPECTED_VERSION: ${{ inputs.version }}
+      BARREL_NO_UPDATE_CHECK: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Install from first-party tap
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install barrelsystems/tap/barrel
+          test "$(barrel --version)" = "barrel $EXPECTED_VERSION"
+          barrel --help
+      - name: Remove Homebrew installation
+        if: always()
+        shell: bash
+        run: |
+          if brew list --formula barrelsystems/tap/barrel > /dev/null 2>&1; then
+            brew uninstall --formula barrelsystems/tap/barrel
+          fi
