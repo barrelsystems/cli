@@ -2,7 +2,6 @@ $ErrorActionPreference = 'Stop'
 $assets = $env:BARREL_TEST_ASSETS
 $installed = Join-Path $env:BARREL_INSTALL_DIR 'barrel.exe'
 $installer = Join-Path $assets 'barrel-cli-installer.ps1'
-$archive = Join-Path $assets 'barrel-cli-x86_64-pc-windows-msvc.zip'
 
 function Invoke-WebRequest {
     param($Uri, $OutFile, [switch]$UseBasicParsing, $TimeoutSec)
@@ -17,8 +16,11 @@ function Invoke-WebRequest {
             Set-Content -LiteralPath $OutFile -Value 'incomplete'
             throw 'Interrupted download'
         }
-        'corrupt' { Copy-Item -LiteralPath $script:corruptArchive -Destination $OutFile }
-        default { Copy-Item -LiteralPath $script:archive -Destination $OutFile }
+        'corrupt' { Copy-Item -LiteralPath (Join-Path $env:TEMP 'corrupt.zip') -Destination $OutFile }
+        default {
+            $archive = Join-Path $env:BARREL_TEST_ASSETS 'barrel-cli-x86_64-pc-windows-msvc.zip'
+            Copy-Item -LiteralPath $archive -Destination $OutFile
+        }
     }
 }
 
