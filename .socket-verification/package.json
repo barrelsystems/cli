@@ -2,7 +2,5 @@
   "name": "socket-policy-verification",
   "version": "1.0.0",
   "private": true,
-  "dependencies": {
-    "lodahs": "0.0.1-security"
-  }
+  "dependencies": {}
 }
