@@ -1,4 +1,5 @@
 pub mod api_client;
+mod artifact;
 pub mod checksum;
 pub mod cli;
 mod command_hint;
@@ -8,6 +9,7 @@ pub mod exit_code;
 mod http_client;
 pub mod login;
 mod release;
+mod release_control;
 mod session;
 mod terminal;
 mod update_notice;
@@ -105,7 +107,7 @@ fn run_inner(cli: Cli, terminal: terminal::Terminal) -> Result<(), RunError> {
             if output == OutputFormat::Json {
                 println!(
                     "{}",
-                    serde_json::json!({"name": "barrel", "version": env!("CARGO_PKG_VERSION"), "commands": ["release create", "login", "logout"]})
+                    serde_json::json!({"name": "barrel", "version": env!("CARGO_PKG_VERSION"), "commands": ["release create", "release ramp", "release hold", "release lift", "login", "logout"]})
                 );
             } else {
                 terminal.introduction("Release control", concat!("v", env!("CARGO_PKG_VERSION")));
@@ -147,6 +149,44 @@ fn run_inner(cli: Cli, terminal: terminal::Terminal) -> Result<(), RunError> {
                 terminal.note("Your artifact stays at its existing URL.\n");
                 release::create_release(&api, &config, bearer_token, args, output, terminal)
             }
+            ReleaseCommands::Ramp(args) => run_release_control(
+                args.control,
+                release_control::Change::Ramp(args.percentage),
+                output,
+                terminal,
+            ),
+            ReleaseCommands::Hold(args) => run_release_control(
+                args.control,
+                release_control::Change::Hold(args.reason),
+                output,
+                terminal,
+            ),
+            ReleaseCommands::Lift(args) => {
+                run_release_control(args, release_control::Change::Lift, output, terminal)
+            }
         },
     }
+}
+
+fn run_release_control(
+    args: cli::ReleaseControlArgs,
+    change: release_control::Change,
+    output: OutputFormat,
+    terminal: terminal::Terminal,
+) -> Result<(), RunError> {
+    let config = config::load(&args.config).map_err(|error| RunError::Config(error.to_string()))?;
+    let bearer_token = resolve_bearer_token(&session::KeychainSessionStore)?;
+    let api = api_client::HttpReleaseApiClient::new(api_base_url());
+
+    release_control::run(
+        &api,
+        &config,
+        bearer_token,
+        release_control::Options {
+            args,
+            change,
+            output,
+            terminal,
+        },
+    )
 }
