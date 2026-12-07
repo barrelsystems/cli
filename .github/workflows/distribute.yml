@@ -68,7 +68,10 @@ jobs:
       - name: Install dist
         run: cargo install cargo-dist --version 0.34.0 --locked
       - name: Build npm and Homebrew installers
-        run: dist build --artifacts=global --output-format=json --no-local-paths > target/distrib/dist-manifest.json
+        # dist imports manifests from its artifact directory before building.
+        run: |
+          dist build --artifacts=global --output-format=json --no-local-paths > global-manifest.json
+          mv global-manifest.json target/distrib/dist-manifest.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifacts
