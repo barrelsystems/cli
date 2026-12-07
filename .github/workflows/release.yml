@@ -92,7 +92,9 @@ jobs:
           BARREL_NO_UPDATE_CHECK: '1'
           HOMEBREW_NO_AUTO_UPDATE: '1'
         run: |
-          brew install --formula ./artifacts/barrel.rb
+          brew tap-new --no-git barrelsystems/release-test
+          cp ./artifacts/barrel.rb "$(brew --repository barrelsystems/release-test)/Formula/barrel.rb"
+          brew install --formula barrelsystems/release-test/barrel
           barrel --version
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
