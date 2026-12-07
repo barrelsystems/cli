@@ -10,6 +10,7 @@ pub mod login;
 mod release;
 mod session;
 mod terminal;
+mod update_notice;
 
 pub use command_hint::command_hint;
 
@@ -23,13 +24,21 @@ const DEFAULT_API_BASE_URL: &str = "https://terminal.barrel.codes";
 
 #[must_use]
 pub fn run(cli: Cli) -> ExitCode {
-    match run_inner(cli) {
+    let terminal = terminal::Terminal::detect(terminal::Options {
+        output: cli.output,
+        no_color: cli.no_color,
+        no_motion: cli.no_motion,
+    });
+    let update_notice = update_notice::UpdateNotice::start(terminal);
+    let result = match run_inner(cli, terminal) {
         Ok(()) => ExitCode::Success,
         Err(err) => {
             eprintln!("error: {err:#}");
             err.exit_code()
         }
-    }
+    };
+    update_notice.print();
+    result
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -89,13 +98,8 @@ Quickstart:
 
 Run `barrel --help` for the full command reference.";
 
-fn run_inner(cli: Cli) -> Result<(), RunError> {
+fn run_inner(cli: Cli, terminal: terminal::Terminal) -> Result<(), RunError> {
     let output = cli.output;
-    let terminal = terminal::Terminal::detect(terminal::Options {
-        output,
-        no_color: cli.no_color,
-        no_motion: cli.no_motion,
-    });
     match cli.command {
         None => {
             if output == OutputFormat::Json {
