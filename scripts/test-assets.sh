@@ -12,6 +12,13 @@ jq -n --arg version "$version" '{name:"@barrel-kit/cli",version:$version}' > "$t
 tar -czf "$temporary/assets/barrel-cli-npm-package.tar.gz" -C "$temporary" package
 printf 'sha256 "test"\nsha256 "test"\nsha256 "test"\nsha256 "test"\n' > "$temporary/assets/barrel.rb"
 printf test > "$temporary/assets/sha256.sum"
+printf test > "$temporary/assets/barrel-cli-installer.sh"
+printf test > "$temporary/assets/barrel-cli-installer.ps1"
+
+for installer in barrel-cli-installer.sh barrel-cli-installer.ps1; do
+  (cd "$temporary/assets" && openssl dgst -sha256 -r "$installer") > "$temporary/assets/$installer.sha256"
+done
+
 jq -n --arg tag "v$version" '{announcement_tag:$tag,releases:[{}],artifacts:{"barrel-cli-test.tar.gz":{kind:"executable-zip",target_triples:["test"]},"barrel-cli-test.tar.gz.sha256":{kind:"checksum"},"barrel-cli-npm-package.tar.gz":{kind:"installer"},"barrel.rb":{kind:"installer"},"sha256.sum":{kind:"unified-checksum"}}}' > "$temporary/assets/dist-manifest.json"
 
 cp "$temporary/assets/dist-manifest.json" "$temporary/plan.json"
@@ -50,4 +57,18 @@ if bash "$scripts/check-assets.sh" "$temporary/assets" "v$version" > "$temporary
 fi
 
 grep -Fq 'Native target matrix differs' "$temporary/output"
-printf 'Four asset-boundary scenarios passed\n'
+cp "$temporary/plan.json" "$temporary/assets/dist-manifest.json"
+
+for installer in barrel-cli-installer.sh barrel-cli-installer.ps1; do
+  mv "$temporary/assets/$installer" "$temporary/$installer"
+
+  if bash "$scripts/check-assets.sh" "$temporary/assets" "v$version" > "$temporary/output" 2>&1; then
+    echo "Accepted missing installer: $installer" >&2
+    exit 1
+  fi
+
+  grep -Eq 'No such file|Checksum mismatch' "$temporary/output"
+  mv "$temporary/$installer" "$temporary/assets/$installer"
+done
+
+printf 'Six asset-boundary scenarios passed\n'

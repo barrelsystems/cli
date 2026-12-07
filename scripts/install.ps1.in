@@ -1,0 +1,74 @@
+# Parse the complete function before starting a piped installation.
+function Install-Barrel {
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    $version = '@VERSION@'
+    $expected = '@WINDOWS_SHA256@'
+
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
+        $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
+        throw 'Barrel: this installer requires Windows x64 PowerShell.'
+    }
+
+    $null = Get-Command Get-FileHash -ErrorAction Stop
+    $destination = $env:BARREL_INSTALL_DIR
+
+    if (-not $destination) {
+        $destination = Join-Path $env:LOCALAPPDATA 'Barrel\bin'
+    }
+
+    $temporary = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToString())
+    $staged = $null
+
+    try {
+        $null = New-Item -ItemType Directory -Path $temporary
+        $archive = Join-Path $temporary 'barrel.zip'
+        Write-Host "Installing Barrel $version..."
+        $url = "https://github.com/barrelsystems/cli/releases/download/v$version/barrel-cli-x86_64-pc-windows-msvc.zip"
+        Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing -TimeoutSec 180
+        $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+
+        if ($actual -ne $expected) {
+            throw 'Barrel: checksum mismatch; installation stopped.'
+        }
+
+        Write-Host 'Download verified.'
+        Expand-Archive -LiteralPath $archive -DestinationPath $temporary
+        $binary = Join-Path $temporary 'barrel.exe'
+        $installedVersion = & $binary --version
+
+        if ($LASTEXITCODE -ne 0 -or $installedVersion -ne "barrel $version") {
+            throw 'Barrel: downloaded executable has an unexpected version.'
+        }
+
+        $destination = (New-Item -ItemType Directory -Path $destination -Force).FullName
+        $staged = Join-Path $destination ('.barrel-' + [Guid]::NewGuid().ToString() + '.exe')
+        Copy-Item -LiteralPath $binary -Destination $staged
+        $installed = Join-Path $destination 'barrel.exe'
+
+        # Replace on the same volume; a locked executable fails without deleting the old one.
+        if ([IO.File]::Exists($installed)) {
+            # PowerShell 5.1 converts $null string arguments to an empty path.
+            [IO.File]::Replace($staged, $installed, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            [IO.File]::Move($staged, $installed)
+        }
+
+        $staged = $null
+        Write-Host 'Barrel is ready. Run barrel login to get started.'
+
+        if (($env:Path -split ';') -notcontains $destination) {
+            Write-Host "Installed to $destination. Add this directory to PATH to run barrel."
+        }
+    } finally {
+        if ($staged -and (Test-Path -LiteralPath $staged)) {
+            Remove-Item -LiteralPath $staged -Force
+        }
+
+        if (Test-Path -LiteralPath $temporary) {
+            Remove-Item -LiteralPath $temporary -Recurse -Force
+        }
+    }
+}
+
+Install-Barrel

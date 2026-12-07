@@ -1,0 +1,88 @@
+#!/bin/sh
+
+# Parse the complete function before starting a piped installation.
+barrel_install() (
+    set -eu
+
+    version='@VERSION@'
+    target="$(uname -s)-$(uname -m)"
+
+    case "$target" in
+@UNIX_ARCHIVES@
+        *) printf 'Barrel: unsupported platform %s\n' "$target" >&2; exit 1 ;;
+    esac
+
+    for tool in curl tar mktemp; do
+        command -v "$tool" >/dev/null 2>&1 || {
+            printf 'Barrel: %s is required\n' "$tool" >&2
+            exit 1
+        }
+    done
+
+    if command -v sha256sum >/dev/null 2>&1; then
+        hash_tool=sha256sum
+    elif command -v shasum >/dev/null 2>&1; then
+        hash_tool=shasum
+    else
+        printf 'Barrel: sha256sum or shasum is required to verify the download\n' >&2
+        exit 1
+    fi
+
+    temporary=$(mktemp -d)
+    staged=''
+    trap 'rm -rf "$temporary"; if [ -n "$staged" ]; then rm -f "$staged"; fi' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    printf 'Installing Barrel %s...\n' "$version"
+    curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL \
+        --connect-timeout 15 --max-time 180 \
+        "https://github.com/barrelsystems/cli/releases/download/v$version/$archive" \
+        -o "$temporary/archive.tar.gz"
+
+    if [ "$hash_tool" = sha256sum ]; then
+        actual=$(sha256sum "$temporary/archive.tar.gz")
+    else
+        actual=$(shasum -a 256 "$temporary/archive.tar.gz")
+    fi
+
+    actual=${actual%% *}
+
+    if [ "$actual" != "$expected" ]; then
+        printf 'Barrel: checksum mismatch; installation stopped\n' >&2
+        exit 1
+    fi
+
+    printf 'Download verified.\n'
+    root=${archive%.tar.gz}
+    tar -xzf "$temporary/archive.tar.gz" -C "$temporary" "$root/barrel"
+    binary="$temporary/$root/barrel"
+    chmod 755 "$binary"
+    installed_version=$(BARREL_NO_UPDATE_CHECK=1 "$binary" --version)
+    [ "$installed_version" = "barrel $version" ] || {
+        printf 'Barrel: downloaded executable has an unexpected version\n' >&2
+        exit 1
+    }
+
+    destination=${BARREL_INSTALL_DIR:-"$HOME/.local/bin"}
+
+    case "$destination" in
+        /*) ;;
+        *) destination="$PWD/$destination" ;;
+    esac
+
+    mkdir -p "$destination"
+    staged=$(mktemp "$destination/.barrel.XXXXXX")
+    cp "$binary" "$staged"
+    chmod 755 "$staged"
+    # Staging beside the destination keeps the final replacement on one filesystem.
+    mv -f "$staged" "$destination/barrel"
+    staged=''
+    printf 'Barrel is ready. Run barrel login to get started.\n'
+
+    case ":$PATH:" in
+        *":$destination:"*) ;;
+        *) printf 'Installed to %s. Add this directory to PATH to run barrel.\n' "$destination" ;;
+    esac
+)
+
+barrel_install

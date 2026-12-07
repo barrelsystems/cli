@@ -31,20 +31,7 @@ you already put it.
 
 ## Install
 
-Install the early-access beta:
-
-```sh
-npm install -g @barrel-kit/cli@0.1.0-beta.1
-```
-
-Or run without a global installation:
-
-```sh
-npx @barrel-kit/cli@0.1.0-beta.1 --help
-```
-
-Both use the native executable; Node is needed only for the npm installation path.
-For Homebrew during early access:
+Install the early-access beta on macOS with Homebrew:
 
 ```sh
 brew install barrelsystems/tap/barrel
@@ -52,6 +39,50 @@ brew install barrelsystems/tap/barrel
 
 The formula is named `barrel`, with no beta suffix. It lives in our first-party
 tap; the short, setup-free `brew install barrel` requires official catalog acceptance.
+
+For macOS or Linux without Homebrew:
+
+```sh
+curl -fsSL https://barrel.codes/install.sh | sh
+```
+
+For Windows x64, run in PowerShell:
+
+```powershell
+irm https://barrel.codes/install.ps1 | iex
+```
+
+The standalone installers verify the archive against its pinned SHA-256 hash
+before extraction or execution. macOS/Linux uses `sha256sum` or `shasum`;
+Windows uses PowerShell's `Get-FileHash`. Missing verification tools, hash
+mismatches and failed downloads stop installation and preserve an existing CLI.
+Neither Node nor Rust is required.
+
+The executable is installed into `~/.local/bin` on macOS/Linux or
+`%LOCALAPPDATA%\Barrel\bin` on Windows. If needed, add that directory to your
+shell's `PATH`; the installer leaves shell profiles and persistent environment
+settings untouched. Set `BARREL_INSTALL_DIR` to choose another directory.
+Download and inspect either script before running it if preferred.
+
+Or use your JavaScript package manager:
+
+```sh
+npm install -g @barrel-kit/cli@0.1.0-beta.1
+pnpm add -g @barrel-kit/cli@0.1.0-beta.1
+bun add -g @barrel-kit/cli@0.1.0-beta.1
+```
+
+Run without a global installation using npm, pnpm, Yarn or Bun:
+
+```sh
+npx @barrel-kit/cli@0.1.0-beta.1 --help
+pnpm dlx @barrel-kit/cli@0.1.0-beta.1 --help
+yarn dlx @barrel-kit/cli@0.1.0-beta.1 --help
+bunx @barrel-kit/cli@0.1.0-beta.1 --help
+```
+
+These wrappers use the same native executable. Package managers may delay newly
+published versions under their dependency-age policies; retain those protections.
 
 Versioned `.tar.gz` archives for macOS (Apple Silicon/Intel) and Linux (x64/ARM64),
 and `.zip` archives for Windows x64, are attached to
