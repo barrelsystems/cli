@@ -75,5 +75,11 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-artifacts
-          path: target/distrib/*
+          path: |
+            target/distrib/*.tar.gz
+            target/distrib/*.zip
+            target/distrib/*.sha256
+            target/distrib/barrel.rb
+            target/distrib/dist-manifest.json
+            target/distrib/sha256.sum
           if-no-files-found: error
