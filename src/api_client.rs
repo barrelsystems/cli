@@ -36,6 +36,8 @@ pub struct CreateReleasePayload {
     #[serde(rename = "releaseNotes")]
     pub release_notes: String,
     pub artifacts: Vec<ReleaseArtifactInput>,
+    #[serde(rename = "rampPercentage")]
+    pub ramp_percentage: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -61,9 +63,9 @@ pub struct Release {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiClientError {
-    #[error("network error calling the release-creation API: {0}")]
+    #[error("network error calling the release API: {0}")]
     Network(#[from] reqwest::Error),
-    #[error("release-creation API rejected the request ({status}): {body}")]
+    #[error("release API rejected the request ({status}): {body}")]
     Rejected { status: u16, body: String },
 }
 
@@ -85,6 +87,44 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error()
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Directive {
+    pub version: u64,
+    pub ramp_percentage: u8,
+    pub held_at: Option<String>,
+    pub held_reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectiveResult {
+    pub version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ramp_percentage: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_reason: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectivePayload {
+    pub expected_version: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ramp_percentage: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+pub struct DirectiveRequest<'a> {
+    pub project_id: &'a str,
+    pub release_id: &'a str,
+    pub bearer_token: &'a str,
+    pub action: &'a str,
+    pub idempotency_key: &'a str,
+    pub payload: DirectivePayload,
+}
+
 pub struct HttpReleaseApiClient {
     http: HttpClient,
 }
@@ -94,6 +134,41 @@ impl HttpReleaseApiClient {
         Self {
             http: HttpClient::new(base_url),
         }
+    }
+
+    pub fn directive(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<Directive, ApiClientError> {
+        let response = self
+            .http
+            .inner
+            .get(self.http.url(&format!(
+                "/projects/{project_id}/releases/{release_id}/directive"
+            )))
+            .bearer_auth(bearer_token)
+            .send()?;
+        decode_response(response)
+    }
+
+    pub fn change_directive(
+        &self,
+        request: &DirectiveRequest<'_>,
+    ) -> Result<DirectiveResult, ApiClientError> {
+        let response = self
+            .http
+            .inner
+            .post(self.http.url(&format!(
+                "/projects/{}/releases/{}/{}",
+                request.project_id, request.release_id, request.action
+            )))
+            .bearer_auth(request.bearer_token)
+            .header("idempotency-key", request.idempotency_key)
+            .json(&request.payload)
+            .send()?;
+        decode_response(response)
     }
 
     fn send_once(
@@ -157,6 +232,17 @@ impl ReleaseApiClient for HttpReleaseApiClient {
             }
         }
     }
+}
+
+fn decode_response<T: serde::de::DeserializeOwned>(
+    response: reqwest::blocking::Response,
+) -> Result<T, ApiClientError> {
+    if response.status().is_success() {
+        return Ok(response.json()?);
+    }
+
+    let (status, body) = read_error_body(response);
+    Err(ApiClientError::Rejected { status, body })
 }
 
 #[cfg(test)]
@@ -315,6 +401,7 @@ mod http_retry_tests {
                 channel_id: "chn_stable".to_string(),
                 version: "1.0.0".to_string(),
                 release_notes: String::new(),
+                ramp_percentage: 100,
                 artifacts: vec![],
             },
         }

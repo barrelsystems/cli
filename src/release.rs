@@ -1,8 +1,8 @@
+use crate::RunError;
 use crate::api_client::{self, ReleaseApiClient};
 use crate::cli::{OutputFormat, ReleaseCreateArgs};
 use crate::config::BarrelConfig;
 use crate::terminal::Terminal;
-use crate::{RunError, checksum};
 use serde::Serialize;
 
 fn resolve_release_notes(args: &ReleaseCreateArgs) -> Result<String, RunError> {
@@ -63,15 +63,7 @@ pub fn create_release(
         .unwrap_or_else(generate_idempotency_key);
     let dry_run = args.dry_run;
 
-    let sha512 = terminal.task("Calculate artifact checksum", || {
-        checksum::sha512_base64(&args.artifact)
-    })?;
-    let size = checksum::file_size(&args.artifact)?;
-    let filename = args
-        .artifact
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let artifacts = terminal.task("Prepare artifacts", || crate::artifact::prepare(&args))?;
 
     let request = api_client::CreateReleaseRequest {
         project_id,
@@ -81,18 +73,8 @@ pub fn create_release(
             channel_id,
             version: args.version,
             release_notes,
-            artifacts: vec![api_client::ReleaseArtifactInput {
-                filename,
-                platform: args.platform,
-                architecture: args.arch,
-                format: args.format,
-                size_bytes: size,
-                url: args.url,
-                integrity: api_client::ArtifactIntegrity::Checksum {
-                    algorithm: checksum::ALGORITHM.to_string(),
-                    value: sha512,
-                },
-            }],
+            artifacts,
+            ramp_percentage: args.ramp,
         },
     };
 
@@ -116,13 +98,19 @@ fn render_dry_run(preview: &DryRunPreview, output: OutputFormat) -> Result<Strin
         OutputFormat::Json => Ok(serde_json::to_string(preview)?),
         OutputFormat::Text => Ok(format!(
             "Dry run: would register version {} on channel {} for project {} \
-             ({} artifact, {} byte(s)). Nothing was sent.\n\
+             ({} artifact(s), {} byte(s), ramp {}%). Nothing was sent.\n\
              Next: drop --dry-run to actually register this release.",
             preview.payload.version,
             preview.payload.channel_id,
             preview.project_id,
-            preview.payload.artifacts[0].format,
-            preview.payload.artifacts[0].size_bytes
+            preview.payload.artifacts.len(),
+            preview
+                .payload
+                .artifacts
+                .iter()
+                .map(|artifact| artifact.size_bytes)
+                .sum::<u64>(),
+            preview.payload.ramp_percentage
         )),
     }
 }
@@ -138,20 +126,15 @@ fn render_success(
             "Created release {} ({})\n{}",
             release.version,
             release.id,
-            next_command_hint(request)
+            registration_summary(request)
         )),
     }
 }
 
-/// Suggests the next command a developer would plausibly run after a real
-/// release is created: registering another platform's artifact for it,
-/// with the values that carry over filled in.
-fn next_command_hint(request: &api_client::CreateReleaseRequest) -> String {
+fn registration_summary(request: &api_client::CreateReleaseRequest) -> String {
     format!(
-        "Next: registering another platform's artifact for this same release? Run \
-         `barrel release create --version {} --channel {} --project-id {} \
-         --artifact <path> --platform <platform> --arch <arch> --format <format> --url <url>`.",
-        request.payload.version, request.payload.channel_id, request.project_id
+        "Initial ramp: {}%. All artifacts were registered together.",
+        request.payload.ramp_percentage
     )
 }
 
@@ -185,14 +168,16 @@ mod tests {
 
     fn args(artifact: &std::path::Path) -> ReleaseCreateArgs {
         ReleaseCreateArgs {
-            artifact: artifact.to_path_buf(),
-            platform: "tauri".to_string(),
-            arch: "arm64".to_string(),
-            format: "dmg".to_string(),
+            artifact: Some(artifact.to_path_buf()),
+            artifacts: None,
+            ramp: 100,
+            platform: Some("tauri".to_string()),
+            arch: Some("arm64".to_string()),
+            format: Some("dmg".to_string()),
             version: "1.2.3".to_string(),
             channel: Some("stable".to_string()),
             project_id: Some("proj_123".to_string()),
-            url: "https://cdn.example.test/MyApp-1.2.3.dmg".to_string(),
+            url: Some("https://cdn.example.test/MyApp-1.2.3.dmg".to_string()),
             release_notes: Some("Bug fixes".to_string()),
             release_notes_file: None,
             idempotency_key: Some("idem_abc".to_string()),
@@ -330,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn next_command_hint_carries_over_version_channel_and_project_id() {
+    fn success_hint_does_not_suggest_registering_the_same_version_again() {
         let request = api_client::CreateReleaseRequest {
             project_id: "proj_123".to_string(),
             bearer_token: "brl_service_test".to_string(),
@@ -339,14 +324,14 @@ mod tests {
                 channel_id: "stable".to_string(),
                 version: "1.2.3".to_string(),
                 release_notes: String::new(),
+                ramp_percentage: 100,
                 artifacts: vec![],
             },
         };
 
-        let hint = next_command_hint(&request);
-        assert!(hint.contains("--version 1.2.3"));
-        assert!(hint.contains("--channel stable"));
-        assert!(hint.contains("--project-id proj_123"));
+        let summary = registration_summary(&request);
+        assert!(summary.contains("All artifacts were registered together"));
+        assert!(!summary.contains("release create"));
     }
 
     fn sample_payload() -> api_client::CreateReleasePayload {
@@ -354,6 +339,7 @@ mod tests {
             channel_id: "stable".to_string(),
             version: "1.2.3".to_string(),
             release_notes: String::new(),
+            ramp_percentage: 100,
             artifacts: vec![api_client::ReleaseArtifactInput {
                 filename: "MyApp.dmg".to_string(),
                 platform: "sparkle".to_string(),
@@ -415,6 +401,7 @@ mod tests {
                 channel_id: "stable".to_string(),
                 version: "1.2.3".to_string(),
                 release_notes: String::new(),
+                ramp_percentage: 100,
                 artifacts: vec![],
             },
         };

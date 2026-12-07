@@ -47,22 +47,50 @@ pub struct ReleaseCmd {
 pub enum ReleaseCommands {
     /// Register a release with Barrel's API for an already-built, already-signed, already-hosted artifact.
     Create(ReleaseCreateArgs),
+    /// Change the percentage eligible for new update selections.
+    Ramp(ReleaseRampArgs),
+    /// Pause new update selections.
+    Hold(ReleaseHoldArgs),
+    /// Resume new update selections at the existing ramp percentage.
+    Lift(ReleaseControlArgs),
 }
 
 #[derive(Args, Debug)]
 pub struct ReleaseCreateArgs {
+    /// JSON artifact array from a file, or - for stdin.
+    #[arg(long, conflicts_with_all = ["artifact", "platform", "arch", "format", "url"])]
+    pub artifacts: Option<PathBuf>,
+    /// Initial selection percentage, saved atomically with the release.
+    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub ramp: u8,
     /// Path to the artifact to checksum and register. Must already be signed and hosted.
-    #[arg(long)]
-    pub artifact: PathBuf,
+    #[arg(
+        long,
+        required_unless_present = "artifacts",
+        conflicts_with = "artifacts"
+    )]
+    pub artifact: Option<PathBuf>,
     /// e.g. "electron", "tauri", "sparkle".
-    #[arg(long)]
-    pub platform: String,
+    #[arg(
+        long,
+        required_unless_present = "artifacts",
+        conflicts_with = "artifacts"
+    )]
+    pub platform: Option<String>,
     /// e.g. "x64", "arm64".
-    #[arg(long)]
-    pub arch: String,
+    #[arg(
+        long,
+        required_unless_present = "artifacts",
+        conflicts_with = "artifacts"
+    )]
+    pub arch: Option<String>,
     /// e.g. "zip", "dmg", "nsis", "`AppImage`".
-    #[arg(long)]
-    pub format: String,
+    #[arg(
+        long,
+        required_unless_present = "artifacts",
+        conflicts_with = "artifacts"
+    )]
+    pub format: Option<String>,
     #[arg(long)]
     pub version: String,
     /// Falls back to `barrel.jsonc`'s `defaultChannel` when omitted.
@@ -72,8 +100,12 @@ pub struct ReleaseCreateArgs {
     #[arg(long = "project-id")]
     pub project_id: Option<String>,
     /// Where the developer's own CI/CD already hosts this artifact. Barrel never uploads it.
-    #[arg(long)]
-    pub url: String,
+    #[arg(
+        long,
+        required_unless_present = "artifacts",
+        conflicts_with = "artifacts"
+    )]
+    pub url: Option<String>,
     #[arg(long = "release-notes", conflicts_with = "release_notes_file")]
     pub release_notes: Option<String>,
     #[arg(long = "release-notes-file", conflicts_with = "release_notes")]
@@ -88,4 +120,40 @@ pub struct ReleaseCreateArgs {
     /// shape) without actually calling Barrel's API.
     #[arg(long = "dry-run")]
     pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ReleaseControlArgs {
+    pub release_id: String,
+    /// Falls back to barrel.jsonc's projectId.
+    #[arg(long = "project-id")]
+    pub project_id: Option<String>,
+    #[arg(long, default_value = "barrel.jsonc")]
+    pub config: PathBuf,
+    /// Reject changes if another actor changed this configuration version.
+    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+    pub expected_version: Option<u64>,
+    /// Reuse this key to replay the same change safely.
+    #[arg(long)]
+    pub idempotency_key: Option<String>,
+    /// Read current configuration and print the proposed change without writing.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ReleaseRampArgs {
+    #[command(flatten)]
+    pub control: ReleaseControlArgs,
+    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
+    pub percentage: u8,
+}
+
+#[derive(Args, Debug)]
+pub struct ReleaseHoldArgs {
+    #[command(flatten)]
+    pub control: ReleaseControlArgs,
+    /// Optional explanation for pausing new selections.
+    #[arg(long)]
+    pub reason: Option<String>,
 }
