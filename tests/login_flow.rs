@@ -109,10 +109,10 @@ fn logout_still_clears_the_local_session_when_the_backend_is_unreachable() {
 }
 
 #[test]
-fn release_create_sends_the_stored_session_not_the_service_token_env_var() {
+fn release_publish_sends_the_stored_session_not_the_service_token_env_var() {
     let (backend, requests) = spawn_fake_backend(vec![(
         200,
-        r#"{"id":"rel_1","channelId":"stable","version":"1.0.0","releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#,
+        r#"{"id":"rel_1","channelId":"stable","version":"1.0.0","buildNumber":1,"releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#,
     )]);
 
     let session_file = tempfile::NamedTempFile::new().unwrap();
@@ -131,7 +131,7 @@ fn release_create_sends_the_stored_session_not_the_service_token_env_var() {
         .env("BARREL_SESSION_FILE", session_file.path())
         .args([
             "release",
-            "create",
+            "publish",
             "--artifact",
             artifact.path().to_str().unwrap(),
             "--platform",
@@ -164,10 +164,10 @@ fn release_create_sends_the_stored_session_not_the_service_token_env_var() {
 }
 
 #[test]
-fn release_create_uses_service_token_without_a_session_and_does_not_persist_it() {
+fn release_publish_uses_service_token_without_a_session_and_does_not_persist_it() {
     for status in [200, 401] {
         let body = if status == 200 {
-            r#"{"id":"rel_service","channelId":"stable","version":"1.0.0","releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#
+            r#"{"id":"rel_service","channelId":"stable","version":"1.0.0","buildNumber":1,"releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#
         } else {
             r#"{"_tag":"Unauthorized"}"#
         };
@@ -181,7 +181,7 @@ fn release_create_uses_service_token_without_a_session_and_does_not_persist_it()
             .env("BARREL_API_BASE_URL", backend)
             .env("BARREL_SERVICE_TOKEN", "brl_service_automation")
             .env("BARREL_SESSION_FILE", &session_file)
-            .args(["release", "create", "--artifact"])
+            .args(["release", "publish", "--artifact"])
             .arg(&artifact)
             .args([
                 "--platform",

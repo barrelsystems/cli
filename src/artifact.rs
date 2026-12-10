@@ -1,5 +1,5 @@
 use crate::api_client::{ArtifactIntegrity, ReleaseArtifactInput};
-use crate::cli::ReleaseCreateArgs;
+use crate::cli::ReleasePublishArgs;
 use crate::{RunError, checksum};
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -16,6 +16,18 @@ struct Artifact {
     platform: String,
     architecture: String,
     format: String,
+    /// A signature your own tooling already produced (e.g. Tauri's
+    /// `.sig`/Sparkle's EdDSA signature) -- registered verbatim as a vendor
+    /// digest instead of the sha512 checksum computed from `path`, since
+    /// Barrel can't verify a signature it didn't generate the key for.
+    /// Requires `signature_source` too; omit both for the default checksum.
+    #[serde(default)]
+    signature: Option<String>,
+    /// Names what produced `signature` (e.g. `"tauri"`, `"sparkle"`) --
+    /// never inferred from `platform`, since a future platform's own vendor
+    /// digest scheme isn't yet known here.
+    #[serde(default)]
+    signature_source: Option<String>,
 }
 
 fn parse(reader: impl Read, base: &Path) -> Result<Vec<Artifact>, RunError> {
@@ -45,7 +57,7 @@ fn required<T: Clone>(value: &Option<T>, name: &str) -> Result<T, RunError> {
         .ok_or_else(|| RunError::Config(format!("Missing --{name}")))
 }
 
-pub(crate) fn prepare(args: &ReleaseCreateArgs) -> Result<Vec<ReleaseArtifactInput>, RunError> {
+pub(crate) fn prepare(args: &ReleasePublishArgs) -> Result<Vec<ReleaseArtifactInput>, RunError> {
     let artifacts = if let Some(path) = &args.artifacts {
         if path == Path::new("-") {
             if io::stdin().is_terminal() {
@@ -67,6 +79,8 @@ pub(crate) fn prepare(args: &ReleaseCreateArgs) -> Result<Vec<ReleaseArtifactInp
             architecture: required(&args.arch, "arch")?,
             format: required(&args.format, "format")?,
             url: required(&args.url, "url")?,
+            signature: args.signature.clone(),
+            signature_source: args.signature_source.clone(),
         }]
     };
 
@@ -130,6 +144,12 @@ fn validate(artifacts: &[Artifact]) -> Result<(), RunError> {
                 artifact.path.display()
             )));
         }
+
+        if artifact.signature.is_some() != artifact.signature_source.is_some() {
+            return Err(RunError::Config(
+                "--signature and --signature-source must be given together, or not at all".into(),
+            ));
+        }
     }
 
     Ok(())
@@ -142,8 +162,17 @@ fn prepare_artifact(artifact: Artifact) -> Result<ReleaseArtifactInput, RunError
         .and_then(|name| name.to_str())
         .ok_or_else(|| RunError::Config("Artifact filename must be valid UTF-8".into()))?
         .to_owned();
-    let value = checksum::sha512_base64(&artifact.path)?;
     let size_bytes = checksum::file_size(&artifact.path)?;
+
+    // A signature Barrel didn't generate the key for can't be verified the
+    // way a checksum can -- registered verbatim as a vendor digest instead.
+    let integrity = match (artifact.signature, artifact.signature_source) {
+        (Some(value), Some(source)) => ArtifactIntegrity::VendorDigest { source, value },
+        _ => ArtifactIntegrity::Checksum {
+            algorithm: checksum::ALGORITHM.into(),
+            value: checksum::sha512_base64(&artifact.path)?,
+        },
+    };
 
     Ok(ReleaseArtifactInput {
         filename,
@@ -152,16 +181,68 @@ fn prepare_artifact(artifact: Artifact) -> Result<ReleaseArtifactInput, RunError
         format: artifact.format,
         url: artifact.url,
         size_bytes,
-        integrity: ArtifactIntegrity::Checksum {
-            algorithm: checksum::ALGORITHM.into(),
-            value,
-        },
+        integrity,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    fn fake_artifact() -> (tempfile::NamedTempFile, Artifact) {
+        let mut file = tempfile::Builder::new().suffix(".dmg").tempfile().unwrap();
+        file.write_all(b"fake artifact bytes").unwrap();
+
+        let artifact = Artifact {
+            path: file.path().to_path_buf(),
+            url: "https://cdn.example.test/App.dmg".to_string(),
+            platform: "tauri".to_string(),
+            architecture: "arm64".to_string(),
+            format: "dmg".to_string(),
+            signature: None,
+            signature_source: None,
+        };
+
+        (file, artifact)
+    }
+
+    #[test]
+    fn a_signature_and_source_together_register_as_a_vendor_digest_not_a_checksum() {
+        let (_file, mut artifact) = fake_artifact();
+        artifact.signature = Some("ed25519-signature-bytes".to_string());
+        artifact.signature_source = Some("tauri".to_string());
+
+        let input = prepare_artifact(artifact).unwrap();
+
+        assert_eq!(
+            input.integrity,
+            ArtifactIntegrity::VendorDigest {
+                source: "tauri".to_string(),
+                value: "ed25519-signature-bytes".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn omitting_both_signature_fields_still_computes_the_default_checksum() {
+        let (_file, artifact) = fake_artifact();
+
+        let input = prepare_artifact(artifact).unwrap();
+
+        assert!(matches!(
+            input.integrity,
+            ArtifactIntegrity::Checksum { .. }
+        ));
+    }
+
+    #[test]
+    fn a_signature_without_its_source_fails_validation_in_bulk_mode() {
+        let (_file, mut artifact) = fake_artifact();
+        artifact.signature = Some("ed25519-signature-bytes".to_string());
+
+        assert!(validate(&[artifact]).is_err());
+    }
 
     #[test]
     fn resolves_paths_and_rejects_invalid_documents() {

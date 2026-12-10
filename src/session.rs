@@ -125,7 +125,7 @@ fn session_file_override() -> Option<PathBuf> {
 
 /// Keychain access can hang indefinitely waiting on a secret-service prompt
 /// that will never appear -- bound it in a thread rather than letting
-/// `barrel login`/`release create` hang forever on a headless machine.
+/// `barrel login`/`release publish` hang forever on a headless machine.
 fn with_timeout<T: Send + 'static>(operation: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {

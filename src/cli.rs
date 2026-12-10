@@ -31,7 +31,7 @@ pub enum OutputFormat {
 pub enum Commands {
     /// Release-related commands.
     Release(Box<ReleaseCmd>),
-    /// Sign in via your browser; stores a long-lived session for `release create` to use.
+    /// Sign in via your browser; stores a long-lived session for release commands.
     Login,
     /// Clear the local session and attempt server revocation; warns if unreachable.
     Logout,
@@ -45,24 +45,21 @@ pub struct ReleaseCmd {
 
 #[derive(Subcommand, Debug)]
 pub enum ReleaseCommands {
-    /// Register a release with Barrel's API for an already-built, already-signed, already-hosted artifact.
-    Create(ReleaseCreateArgs),
-    /// Change the percentage eligible for new update selections.
-    Ramp(ReleaseRampArgs),
-    /// Pause new update selections.
-    Hold(ReleaseHoldArgs),
-    /// Resume new update selections at the existing ramp percentage.
-    Lift(ReleaseControlArgs),
+    /// Register an already-built, already-signed, already-hosted release's notes and
+    /// artifacts. Run this last, after your build tool has finished uploading.
+    Publish(Box<ReleasePublishArgs>),
+    /// Re-register an existing release's version/notes/artifacts on another channel.
+    Promote(ReleasePromoteArgs),
+    /// Delete a release outright -- its episodes and artifacts cascade with it.
+    /// No undo, including while it's still the channel's current candidate.
+    Delete(ReleaseDeleteArgs),
 }
 
 #[derive(Args, Debug)]
-pub struct ReleaseCreateArgs {
+pub struct ReleasePublishArgs {
     /// JSON artifact array from a file, or - for stdin.
-    #[arg(long, conflicts_with_all = ["artifact", "platform", "arch", "format", "url"])]
+    #[arg(long, conflicts_with_all = ["artifact", "platform", "arch", "format", "url", "signature", "signature_source"])]
     pub artifacts: Option<PathBuf>,
-    /// Initial selection percentage, saved atomically with the release.
-    #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u8).range(0..=100))]
-    pub ramp: u8,
     /// Path to the artifact to checksum and register. Must already be signed and hosted.
     #[arg(
         long,
@@ -91,8 +88,10 @@ pub struct ReleaseCreateArgs {
         conflicts_with = "artifacts"
     )]
     pub format: Option<String>,
+    /// Defaults to barrel.jsonc's "framework" project file (package.json for electron,
+    /// tauri.conf.json/Cargo.toml for tauri, Info.plist for sparkle) when omitted.
     #[arg(long)]
-    pub version: String,
+    pub version: Option<String>,
     /// Falls back to `barrel.jsonc`'s `defaultChannel` when omitted.
     #[arg(long)]
     pub channel: Option<String>,
@@ -106,6 +105,19 @@ pub struct ReleaseCreateArgs {
         conflicts_with = "artifacts"
     )]
     pub url: Option<String>,
+    /// A signature your own tooling already produced (e.g. Tauri's `.sig`/Sparkle's EdDSA
+    /// signature) -- registered verbatim instead of the sha512 checksum computed from
+    /// --artifact, since Barrel can't verify a signature it didn't generate the key for.
+    /// Requires --signature-source too; omit both for the default checksum.
+    #[arg(long, conflicts_with = "artifacts", requires = "signature_source")]
+    pub signature: Option<String>,
+    /// Names what produced --signature (e.g. "tauri", "sparkle").
+    #[arg(
+        long = "signature-source",
+        conflicts_with = "artifacts",
+        requires = "signature"
+    )]
+    pub signature_source: Option<String>,
     #[arg(long = "release-notes", conflicts_with = "release_notes_file")]
     pub release_notes: Option<String>,
     #[arg(long = "release-notes-file", conflicts_with = "release_notes")]
@@ -123,37 +135,86 @@ pub struct ReleaseCreateArgs {
 }
 
 #[derive(Args, Debug)]
-pub struct ReleaseControlArgs {
+pub struct ReleasePromoteArgs {
     pub release_id: String,
-    /// Falls back to barrel.jsonc's projectId.
+    /// The release's version/notes/artifacts are copied here unchanged; must differ from the source's own channel.
+    #[arg(long = "to-channel")]
+    pub to_channel: String,
+    /// Falls back to `barrel.jsonc`'s `projectId` when omitted.
     #[arg(long = "project-id")]
     pub project_id: Option<String>,
+    /// Overrides the auto-generated idempotency key passed on the resulting `create` request.
+    #[arg(long = "idempotency-key")]
+    pub idempotency_key: Option<String>,
+    /// Path to `barrel.jsonc`. Defaults to `./barrel.jsonc`.
     #[arg(long, default_value = "barrel.jsonc")]
     pub config: PathBuf,
-    /// Reject changes if another actor changed this configuration version.
-    #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-    pub expected_version: Option<u64>,
-    /// Reuse this key to replay the same change safely.
-    #[arg(long)]
-    pub idempotency_key: Option<String>,
-    /// Read current configuration and print the proposed change without writing.
-    #[arg(long)]
+    /// Read the source release and print the proposed new release without actually registering it.
+    #[arg(long = "dry-run")]
     pub dry_run: bool,
 }
 
 #[derive(Args, Debug)]
-pub struct ReleaseRampArgs {
-    #[command(flatten)]
-    pub control: ReleaseControlArgs,
-    #[arg(long, value_parser = clap::value_parser!(u8).range(0..=100))]
-    pub percentage: u8,
+pub struct ReleaseDeleteArgs {
+    pub release_id: String,
+    /// Falls back to `barrel.jsonc`'s `projectId` when omitted.
+    #[arg(long = "project-id")]
+    pub project_id: Option<String>,
+    /// Path to `barrel.jsonc`. Defaults to `./barrel.jsonc`.
+    #[arg(long, default_value = "barrel.jsonc")]
+    pub config: PathBuf,
+    /// Show what deleting would mean -- whether it's the channel's current candidate, and
+    /// which release (if any) would take over -- without actually deleting it.
+    #[arg(long = "dry-run")]
+    pub dry_run: bool,
+    /// Must be passed explicitly: there is no interactive confirmation prompt, and deleting
+    /// has no undo.
+    #[arg(long)]
+    pub yes: bool,
 }
 
-#[derive(Args, Debug)]
-pub struct ReleaseHoldArgs {
-    #[command(flatten)]
-    pub control: ReleaseControlArgs,
-    /// Optional explanation for pausing new selections.
-    #[arg(long)]
-    pub reason: Option<String>,
+#[cfg(test)]
+mod tests {
+    use super::Cli;
+    use clap::Parser;
+
+    #[test]
+    fn unsupported_release_controls_are_rejected() {
+        for command in ["initiate", "rollout", "hold", "lift"] {
+            assert!(Cli::try_parse_from(["barrel", "release", command]).is_err());
+        }
+    }
+
+    #[test]
+    fn publish_rejects_rollout_even_with_a_valid_percentage() {
+        assert!(
+            Cli::try_parse_from([
+                "barrel",
+                "release",
+                "publish",
+                "--artifacts",
+                "-",
+                "--rollout",
+                "100",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn promote_rejects_rollout_even_with_a_valid_percentage() {
+        assert!(
+            Cli::try_parse_from([
+                "barrel",
+                "release",
+                "promote",
+                "release-id",
+                "--to-channel",
+                "stable",
+                "--rollout",
+                "100",
+            ])
+            .is_err()
+        );
+    }
 }

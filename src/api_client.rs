@@ -7,13 +7,104 @@ use std::time::{Duration, SystemTime};
 /// `idempotency-key` header. See `device_auth.rs` for the sign-in API calls.
 pub trait ReleaseApiClient {
     fn create_release(&self, request: &CreateReleaseRequest) -> Result<Release, ApiClientError>;
+    fn release_details(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<ReleaseDetails, ApiClientError>;
+    fn delete_preview(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<DeleteReleasePreview, ApiClientError>;
+    fn delete_release(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<(), ApiClientError>;
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind")]
 pub enum ArtifactIntegrity {
     #[serde(rename = "checksum")]
     Checksum { algorithm: String, value: String },
+    #[serde(rename = "vendorDigest")]
+    VendorDigest { source: String, value: String },
+    #[serde(rename = "urlOnly")]
+    UrlOnly,
+}
+
+/// A release's stored artifact as `GET .../details` returns it -- the
+/// output shape, with a flat `integrityKind` plus nullable per-kind fields,
+/// not the tagged `integrity` union `create`'s own input payload uses.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredReleaseArtifact {
+    pub filename: String,
+    pub platform: String,
+    pub architecture: String,
+    pub format: String,
+    pub size_bytes: u64,
+    pub url: String,
+    pub integrity_kind: String,
+    pub checksum_algorithm: Option<String>,
+    pub checksum_value: Option<String>,
+    pub digest_source: Option<String>,
+    pub digest_value: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("release {0:?} has integrityKind {1:?} but is missing the fields that kind requires")]
+pub struct MalformedStoredArtifact(String, String);
+
+impl StoredReleaseArtifact {
+    /// Reconstructs `create`'s own tagged `integrity` input from this
+    /// release's stored, flat representation of the same fact.
+    pub fn into_input(self) -> Result<ReleaseArtifactInput, MalformedStoredArtifact> {
+        let integrity = match self.integrity_kind.as_str() {
+            "checksum" => match (self.checksum_algorithm, self.checksum_value) {
+                (Some(algorithm), Some(value)) => ArtifactIntegrity::Checksum { algorithm, value },
+                _ => {
+                    return Err(MalformedStoredArtifact(self.filename, self.integrity_kind));
+                }
+            },
+            "vendorDigest" => match (self.digest_source, self.digest_value) {
+                (Some(source), Some(value)) => ArtifactIntegrity::VendorDigest { source, value },
+                _ => {
+                    return Err(MalformedStoredArtifact(self.filename, self.integrity_kind));
+                }
+            },
+            "urlOnly" => ArtifactIntegrity::UrlOnly,
+            _ => return Err(MalformedStoredArtifact(self.filename, self.integrity_kind)),
+        };
+
+        Ok(ReleaseArtifactInput {
+            filename: self.filename,
+            platform: self.platform,
+            architecture: self.architecture,
+            format: self.format,
+            size_bytes: self.size_bytes,
+            url: self.url,
+            integrity,
+        })
+    }
+}
+
+/// `GET /projects/:projectId/releases/:releaseId/details` -- enough of an
+/// existing release's identity to re-register it on another channel via
+/// `release promote`, which otherwise shares no code with `create` (each
+/// language-side CLI/console caller independently assembles its own
+/// `create` payload; there is no shared core function between them).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseDetails {
+    pub version: String,
+    pub release_notes: String,
+    pub artifacts: Vec<StoredReleaseArtifact>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -36,8 +127,6 @@ pub struct CreateReleasePayload {
     #[serde(rename = "releaseNotes")]
     pub release_notes: String,
     pub artifacts: Vec<ReleaseArtifactInput>,
-    #[serde(rename = "rampPercentage")]
-    pub ramp_percentage: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +140,12 @@ pub struct CreateReleaseRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Release {
+    #[serde(
+        rename = "channelKey",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub channel_key: Option<String>,
     pub id: String,
     #[serde(rename = "channelId")]
     pub channel_id: String,
@@ -59,6 +154,21 @@ pub struct Release {
     pub release_notes: String,
     #[serde(rename = "createdAt")]
     pub created_at: String,
+}
+
+/// The next registered release after deleting the latest registration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NextCandidateAfterDelete {
+    pub id: String,
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteReleasePreview {
+    pub is_current_candidate: bool,
+    pub next_candidate: Option<NextCandidateAfterDelete>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -87,44 +197,6 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
     status.is_server_error()
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Directive {
-    pub version: u64,
-    pub ramp_percentage: u8,
-    pub held_at: Option<String>,
-    pub held_reason: Option<String>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DirectiveResult {
-    pub version: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ramp_percentage: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub held_reason: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DirectivePayload {
-    pub expected_version: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub ramp_percentage: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-pub struct DirectiveRequest<'a> {
-    pub project_id: &'a str,
-    pub release_id: &'a str,
-    pub bearer_token: &'a str,
-    pub action: &'a str,
-    pub idempotency_key: &'a str,
-    pub payload: DirectivePayload,
-}
-
 pub struct HttpReleaseApiClient {
     http: HttpClient,
 }
@@ -134,41 +206,6 @@ impl HttpReleaseApiClient {
         Self {
             http: HttpClient::new(base_url),
         }
-    }
-
-    pub fn directive(
-        &self,
-        project_id: &str,
-        release_id: &str,
-        bearer_token: &str,
-    ) -> Result<Directive, ApiClientError> {
-        let response = self
-            .http
-            .inner
-            .get(self.http.url(&format!(
-                "/projects/{project_id}/releases/{release_id}/directive"
-            )))
-            .bearer_auth(bearer_token)
-            .send()?;
-        decode_response(response)
-    }
-
-    pub fn change_directive(
-        &self,
-        request: &DirectiveRequest<'_>,
-    ) -> Result<DirectiveResult, ApiClientError> {
-        let response = self
-            .http
-            .inner
-            .post(self.http.url(&format!(
-                "/projects/{}/releases/{}/{}",
-                request.project_id, request.release_id, request.action
-            )))
-            .bearer_auth(request.bearer_token)
-            .header("idempotency-key", request.idempotency_key)
-            .json(&request.payload)
-            .send()?;
-        decode_response(response)
     }
 
     fn send_once(
@@ -232,6 +269,58 @@ impl ReleaseApiClient for HttpReleaseApiClient {
             }
         }
     }
+
+    fn release_details(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<ReleaseDetails, ApiClientError> {
+        let response = self
+            .http
+            .inner
+            .get(self.http.url(&format!(
+                "/projects/{project_id}/releases/{release_id}/details"
+            )))
+            .bearer_auth(bearer_token)
+            .send()?;
+        decode_response(response)
+    }
+
+    fn delete_preview(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<DeleteReleasePreview, ApiClientError> {
+        let response = self
+            .http
+            .inner
+            .get(self.http.url(&format!(
+                "/projects/{project_id}/releases/{release_id}/deletePreview"
+            )))
+            .bearer_auth(bearer_token)
+            .send()?;
+        decode_response(response)
+    }
+
+    fn delete_release(
+        &self,
+        project_id: &str,
+        release_id: &str,
+        bearer_token: &str,
+    ) -> Result<(), ApiClientError> {
+        let response = self
+            .http
+            .inner
+            .delete(
+                self.http
+                    .url(&format!("/projects/{project_id}/releases/{release_id}")),
+            )
+            .bearer_auth(bearer_token)
+            .send()?;
+        decode_empty_response(response)
+    }
 }
 
 fn decode_response<T: serde::de::DeserializeOwned>(
@@ -239,6 +328,17 @@ fn decode_response<T: serde::de::DeserializeOwned>(
 ) -> Result<T, ApiClientError> {
     if response.status().is_success() {
         return Ok(response.json()?);
+    }
+
+    let (status, body) = read_error_body(response);
+    Err(ApiClientError::Rejected { status, body })
+}
+
+/// For an endpoint whose success body is empty (`Schema.Void`) -- `.json()`
+/// would fail to parse nothing at all.
+fn decode_empty_response(response: reqwest::blocking::Response) -> Result<(), ApiClientError> {
+    if response.status().is_success() {
+        return Ok(());
     }
 
     let (status, body) = read_error_body(response);
@@ -257,6 +357,14 @@ pub mod fake {
         pub requests: RefCell<Vec<CreateReleaseRequest>>,
         pub respond_with: Option<Release>,
         pub fail_with: Option<ApiClientError>,
+        pub details_requests: RefCell<Vec<(String, String)>>,
+        pub details_respond_with: Option<ReleaseDetails>,
+        pub details_fail_with: Option<ApiClientError>,
+        pub delete_preview_requests: RefCell<Vec<(String, String)>>,
+        pub delete_preview_respond_with: Option<DeleteReleasePreview>,
+        pub delete_preview_fail_with: Option<ApiClientError>,
+        pub delete_requests: RefCell<Vec<(String, String)>>,
+        pub delete_fail_with: Option<ApiClientError>,
     }
 
     impl ReleaseApiClient for FakeReleaseApiClient {
@@ -280,12 +388,104 @@ pub mod fake {
             }
 
             Ok(self.respond_with.clone().unwrap_or_else(|| Release {
+                channel_key: Some("stable".to_string()),
                 id: "rel_fake".to_string(),
                 channel_id: request.payload.channel_id.clone(),
                 version: request.payload.version.clone(),
                 release_notes: request.payload.release_notes.clone(),
                 created_at: "2026-01-01T00:00:00.000Z".to_string(),
             }))
+        }
+
+        fn release_details(
+            &self,
+            project_id: &str,
+            release_id: &str,
+            _bearer_token: &str,
+        ) -> Result<ReleaseDetails, ApiClientError> {
+            self.details_requests
+                .borrow_mut()
+                .push((project_id.to_string(), release_id.to_string()));
+
+            if let Some(err) = &self.details_fail_with {
+                return Err(match err {
+                    ApiClientError::Rejected { status, body } => ApiClientError::Rejected {
+                        status: *status,
+                        body: body.clone(),
+                    },
+                    ApiClientError::Network(_) => ApiClientError::Rejected {
+                        status: 0,
+                        body: "simulated network error".to_string(),
+                    },
+                });
+            }
+
+            Ok(self
+                .details_respond_with
+                .clone()
+                .unwrap_or_else(|| ReleaseDetails {
+                    version: "1.0.0".to_string(),
+                    release_notes: String::new(),
+                    artifacts: vec![],
+                }))
+        }
+
+        fn delete_preview(
+            &self,
+            project_id: &str,
+            release_id: &str,
+            _bearer_token: &str,
+        ) -> Result<DeleteReleasePreview, ApiClientError> {
+            self.delete_preview_requests
+                .borrow_mut()
+                .push((project_id.to_string(), release_id.to_string()));
+
+            if let Some(err) = &self.delete_preview_fail_with {
+                return Err(match err {
+                    ApiClientError::Rejected { status, body } => ApiClientError::Rejected {
+                        status: *status,
+                        body: body.clone(),
+                    },
+                    ApiClientError::Network(_) => ApiClientError::Rejected {
+                        status: 0,
+                        body: "simulated network error".to_string(),
+                    },
+                });
+            }
+
+            Ok(self
+                .delete_preview_respond_with
+                .clone()
+                .unwrap_or(DeleteReleasePreview {
+                    is_current_candidate: false,
+                    next_candidate: None,
+                }))
+        }
+
+        fn delete_release(
+            &self,
+            project_id: &str,
+            release_id: &str,
+            _bearer_token: &str,
+        ) -> Result<(), ApiClientError> {
+            self.delete_requests
+                .borrow_mut()
+                .push((project_id.to_string(), release_id.to_string()));
+
+            if let Some(err) = &self.delete_fail_with {
+                return Err(match err {
+                    ApiClientError::Rejected { status, body } => ApiClientError::Rejected {
+                        status: *status,
+                        body: body.clone(),
+                    },
+                    ApiClientError::Network(_) => ApiClientError::Rejected {
+                        status: 0,
+                        body: "simulated network error".to_string(),
+                    },
+                });
+            }
+
+            Ok(())
         }
     }
 }
@@ -379,7 +579,7 @@ mod http_retry_tests {
         let mut body = vec![0u8; content_length];
         reader.read_exact(&mut body).unwrap();
 
-        let payload = r#"{"id":"rel_1","channelId":"chn","version":"1.0.0","releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#;
+        let payload = r#"{"id":"rel_1","channelId":"chn","version":"1.0.0","buildNumber":1,"releaseNotes":"","createdAt":"2026-01-01T00:00:00.000Z"}"#;
         let header = retry_after
             .map(|value| format!("Retry-After: {value}\r\n"))
             .unwrap_or_default();
@@ -401,7 +601,6 @@ mod http_retry_tests {
                 channel_id: "chn_stable".to_string(),
                 version: "1.0.0".to_string(),
                 release_notes: String::new(),
-                ramp_percentage: 100,
                 artifacts: vec![],
             },
         }

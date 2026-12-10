@@ -114,15 +114,13 @@ fn file_and_stdin_modes_prepare_the_same_multi_artifact_payload() {
 
     let arguments = [
         "release",
-        "create",
+        "publish",
         "--version",
         "1.2.3",
         "--channel",
         "stable",
         "--project-id",
         PROJECT,
-        "--ramp",
-        "25",
         "--release-notes-file",
         "notes.md",
         "--dry-run",
@@ -164,7 +162,7 @@ fn file_and_stdin_modes_prepare_the_same_multi_artifact_payload() {
         value,
         serde_json::from_slice::<Value>(&stdin.stdout).unwrap()
     );
-    assert_eq!(value["payload"]["rampPercentage"], 25);
+    assert!(value["payload"].get("rolloutPercentage").is_none());
     assert_eq!(
         value["payload"]["releaseNotes"],
         "# Fixes\nMulti-platform update"
@@ -197,13 +195,13 @@ fn registers_all_artifacts_in_one_request_with_service_token_or_local_session() 
 
         let (url, requests) = backend(vec![(
             200,
-            json!({"id":RELEASE,"channelId":"stable","version":"1.2.3","releaseNotes":"","createdAt":"2026-12-07T00:00:00Z"}),
+            json!({"id":RELEASE,"channelId":"stable","version":"1.2.3","buildNumber":1,"releaseNotes":"","createdAt":"2026-12-07T00:00:00Z"}),
         )]);
         let output = command(directory.path())
             .env("BARREL_API_BASE_URL", url)
             .args([
                 "release",
-                "create",
+                "publish",
                 "--version",
                 "1.2.3",
                 "--channel",
@@ -212,8 +210,6 @@ fn registers_all_artifacts_in_one_request_with_service_token_or_local_session() 
                 PROJECT,
                 "--artifacts",
                 "artifacts.json",
-                "--ramp",
-                "0",
                 "--idempotency-key",
                 "registration-key",
                 "--output",
@@ -239,7 +235,7 @@ fn registers_all_artifacts_in_one_request_with_service_token_or_local_session() 
         }));
         assert!(request.headers.contains("registration-key"));
         assert_eq!(request.body["artifacts"].as_array().unwrap().len(), 2);
-        assert_eq!(request.body["rampPercentage"], 0);
+        assert!(request.body.get("rolloutPercentage").is_none());
         assert_eq!(
             serde_json::from_slice::<Value>(&output.stdout).unwrap()["id"],
             RELEASE
@@ -266,7 +262,7 @@ fn rejects_invalid_artifact_inputs_before_contacting_the_api() {
             .env("BARREL_API_BASE_URL", "http://127.0.0.1:1")
             .args([
                 "release",
-                "create",
+                "publish",
                 "--version",
                 "1.2.3",
                 "--channel",
@@ -288,13 +284,13 @@ fn rejects_invalid_artifact_inputs_before_contacting_the_api() {
 
     for extra in [
         vec!["--artifact", "arm64.zip"],
-        vec!["--ramp", "101"],
-        vec!["--ramp", "1.5"],
+        vec!["--rollout", "101"],
+        vec!["--rollout", "1.5"],
     ] {
         let output = command(directory.path())
             .args([
                 "release",
-                "create",
+                "publish",
                 "--version",
                 "1.2.3",
                 "--artifacts",
@@ -305,126 +301,4 @@ fn rejects_invalid_artifact_inputs_before_contacting_the_api() {
             .unwrap();
         assert_eq!(output.status.code(), Some(2));
     }
-}
-
-#[test]
-fn controls_read_once_and_send_version_guarded_changes_without_prompts() {
-    for action in ["ramp", "hold", "lift"] {
-        let directory = tempfile::tempdir().unwrap();
-
-        if action == "lift" {
-            std::fs::write(
-                directory.path().join("session.json"),
-                json!({"id":"session","key":"brl_session_local"}).to_string(),
-            )
-            .unwrap();
-        }
-
-        let (url, requests) = backend(vec![
-            (
-                200,
-                json!({"version":4,"rampPercentage":25,"heldAt":null,"heldReason":null}),
-            ),
-            (200, json!({"version":5,"rampPercentage":50})),
-        ]);
-        let mut cmd = command(directory.path());
-        cmd.env("BARREL_API_BASE_URL", url).args([
-            "release",
-            action,
-            RELEASE,
-            "--project-id",
-            PROJECT,
-            "--output",
-            "json",
-            "--idempotency-key",
-            "control-key",
-        ]);
-
-        if action == "ramp" {
-            cmd.args(["--percentage", "50"]);
-        }
-
-        let output = cmd.output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let read = requests.recv_timeout(Duration::from_secs(5)).unwrap();
-        let write = requests.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(read.line.starts_with("GET "));
-        assert!(write.line.starts_with(&format!(
-            "POST /projects/{PROJECT}/releases/{RELEASE}/{action} "
-        )));
-        assert_eq!(write.body["expectedVersion"], 4);
-        assert!(write.headers.contains("control-key"));
-        assert!(write.headers.contains(if action == "lift" {
-            "Bearer brl_session_local"
-        } else {
-            "Bearer brl_service_test"
-        }));
-        assert_eq!(
-            serde_json::from_slice::<Value>(&output.stdout).unwrap()["version"],
-            5
-        );
-
-        if action == "ramp" {
-            assert_eq!(write.body["rampPercentage"], 50);
-        }
-
-        if action == "hold" {
-            assert!(write.body.get("reason").is_none());
-        }
-    }
-}
-
-#[test]
-fn explicit_version_skips_read_and_conflicts_are_not_retried() {
-    let directory = tempfile::tempdir().unwrap();
-    let (url, requests) = backend(vec![(409, json!({"message":"Configuration changed"}))]);
-    let output = command(directory.path())
-        .env("BARREL_API_BASE_URL", url)
-        .args([
-            "release",
-            "ramp",
-            RELEASE,
-            "--project-id",
-            PROJECT,
-            "--percentage",
-            "50",
-            "--expected-version",
-            "7",
-            "--output",
-            "json",
-        ])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(3));
-    assert!(output.stdout.is_empty());
-    let request = requests.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(request.body["expectedVersion"], 7);
-    assert!(request.line.starts_with("POST "));
-
-    let dry = command(directory.path())
-        .env("BARREL_API_BASE_URL", "http://127.0.0.1:1")
-        .args([
-            "release",
-            "hold",
-            RELEASE,
-            "--project-id",
-            PROJECT,
-            "--expected-version",
-            "7",
-            "--reason",
-            "Investigating",
-            "--dry-run",
-            "--output",
-            "json",
-        ])
-        .output()
-        .unwrap();
-    assert!(dry.status.success());
-    let preview: Value = serde_json::from_slice(&dry.stdout).unwrap();
-    assert_eq!(preview["payload"]["reason"], "Investigating");
-    assert_eq!(preview["dryRun"], true);
 }
