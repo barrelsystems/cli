@@ -14,11 +14,8 @@ if npm view "$package@$version" dist.integrity --json > "$temporary/result" 2> "
 else
   # Do not interpret an authentication or transport failure as an available version.
   jq -e '.error.code == "E404"' "$temporary/result" > /dev/null || { cat "$temporary/error" >&2; exit 1; }
-  channel=latest
-
-  if [[ "$version" == *-* ]]; then channel=beta; fi
-
-  npm publish "$archive" --access public --provenance --ignore-scripts --tag "$channel"
+  # Early access is the supported default; the version still identifies a prerelease.
+  npm publish "$archive" --access public --provenance --ignore-scripts --tag latest
 fi
 
 npm view "$package@$version" dist.integrity --json > "$temporary/published"
