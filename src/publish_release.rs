@@ -1,40 +1,49 @@
 use crate::RunError;
 use crate::api_client::{self, ReleaseApiClient};
-use crate::cli::{OutputFormat, ReleaseCreateArgs};
+use crate::cli::{OutputFormat, ReleasePublishArgs};
 use crate::config::BarrelConfig;
 use crate::terminal::Terminal;
+use crate::version_resolution;
 use serde::Serialize;
 
-fn resolve_release_notes(args: &ReleaseCreateArgs) -> Result<String, RunError> {
+fn resolve_release_notes(args: &ReleasePublishArgs) -> Result<String, RunError> {
     if let Some(path) = &args.release_notes_file {
         return Ok(std::fs::read_to_string(path)?);
     }
     Ok(args.release_notes.clone().unwrap_or_default())
 }
 
-fn generate_idempotency_key() -> String {
+pub(crate) fn generate_idempotency_key() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+fn project_root(config_path: &std::path::Path) -> std::path::PathBuf {
+    config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .to_path_buf()
 }
 
 /// What `--dry-run` reports instead of calling the API -- everything that
 /// would be sent, minus the bearer token, which is never printed.
 #[derive(Serialize)]
-struct DryRunPreview<'a> {
+pub(crate) struct DryRunPreview<'a> {
     #[serde(rename = "projectId")]
-    project_id: &'a str,
+    pub(crate) project_id: &'a str,
     #[serde(rename = "dryRun")]
-    dry_run: bool,
-    payload: &'a api_client::CreateReleasePayload,
+    pub(crate) dry_run: bool,
+    pub(crate) payload: &'a api_client::CreateReleasePayload,
 }
 
 /// Computes the artifact's checksum and makes one call to Barrel's
-/// release-creation API. `platform`/`arch`/`format` are forwarded exactly as
+/// release-registration API. `platform`/`arch`/`format` are forwarded exactly as
 /// given -- this function has no framework-specific knowledge of any kind.
-pub fn create_release(
+pub fn publish_release(
     api: &dyn ReleaseApiClient,
     config: &BarrelConfig,
     bearer_token: String,
-    args: ReleaseCreateArgs,
+    args: ReleasePublishArgs,
     output: OutputFormat,
     terminal: Terminal,
 ) -> Result<(), RunError> {
@@ -56,6 +65,13 @@ pub fn create_release(
             )
         })?;
 
+    let version = version_resolution::resolve_version(
+        args.version.clone(),
+        config.framework,
+        &project_root(&args.config),
+    )
+    .map_err(|error| RunError::Config(error.to_string()))?;
+
     let release_notes = resolve_release_notes(&args)?;
     let idempotency_key = args
         .idempotency_key
@@ -71,10 +87,9 @@ pub fn create_release(
         idempotency_key: Some(idempotency_key),
         payload: api_client::CreateReleasePayload {
             channel_id,
-            version: args.version,
+            version,
             release_notes,
             artifacts,
-            ramp_percentage: args.ramp,
         },
     };
 
@@ -88,7 +103,7 @@ pub fn create_release(
         return Ok(());
     }
 
-    let release = terminal.task("Register release", || api.create_release(&request))?;
+    let release = terminal.task("Publish release", || api.create_release(&request))?;
     println!("{}", render_success(&release, &request, output)?);
     Ok(())
 }
@@ -98,7 +113,7 @@ fn render_dry_run(preview: &DryRunPreview, output: OutputFormat) -> Result<Strin
         OutputFormat::Json => Ok(serde_json::to_string(preview)?),
         OutputFormat::Text => Ok(format!(
             "Dry run: would register version {} on channel {} for project {} \
-             ({} artifact(s), {} byte(s), ramp {}%). Nothing was sent.\n\
+             ({} artifact(s), {} byte(s)). Nothing was sent.\n\
              Next: drop --dry-run to actually register this release.",
             preview.payload.version,
             preview.payload.channel_id,
@@ -109,33 +124,29 @@ fn render_dry_run(preview: &DryRunPreview, output: OutputFormat) -> Result<Strin
                 .artifacts
                 .iter()
                 .map(|artifact| artifact.size_bytes)
-                .sum::<u64>(),
-            preview.payload.ramp_percentage
+                .sum::<u64>()
         )),
     }
 }
 
+fn registration_summary() -> &'static str {
+    "All artifacts were registered together."
+}
+
 fn render_success(
     release: &api_client::Release,
-    request: &api_client::CreateReleaseRequest,
+    _request: &api_client::CreateReleaseRequest,
     output: OutputFormat,
 ) -> Result<String, RunError> {
     match output {
         OutputFormat::Json => Ok(serde_json::to_string(release)?),
         OutputFormat::Text => Ok(format!(
-            "Created release {} ({})\n{}",
+            "Published release {} ({})\n{}",
             release.version,
             release.id,
-            registration_summary(request)
+            registration_summary()
         )),
     }
-}
-
-fn registration_summary(request: &api_client::CreateReleaseRequest) -> String {
-    format!(
-        "Initial ramp: {}%. All artifacts were registered together.",
-        request.payload.ramp_percentage
-    )
 }
 
 #[cfg(test)]
@@ -145,11 +156,11 @@ mod tests {
     use crate::terminal;
     use std::io::Write;
 
-    fn create_release(
+    fn publish_release(
         api: &dyn ReleaseApiClient,
         config: &BarrelConfig,
         bearer_token: String,
-        args: ReleaseCreateArgs,
+        args: ReleasePublishArgs,
         output: OutputFormat,
     ) -> Result<(), RunError> {
         let terminal = terminal::Terminal::detect(terminal::Options {
@@ -157,7 +168,7 @@ mod tests {
             no_color: true,
             no_motion: true,
         });
-        super::create_release(api, config, bearer_token, args, output, terminal)
+        super::publish_release(api, config, bearer_token, args, output, terminal)
     }
 
     fn write_fake_artifact() -> tempfile::NamedTempFile {
@@ -166,18 +177,19 @@ mod tests {
         file
     }
 
-    fn args(artifact: &std::path::Path) -> ReleaseCreateArgs {
-        ReleaseCreateArgs {
+    fn args(artifact: &std::path::Path) -> ReleasePublishArgs {
+        ReleasePublishArgs {
             artifact: Some(artifact.to_path_buf()),
             artifacts: None,
-            ramp: 100,
             platform: Some("tauri".to_string()),
             arch: Some("arm64".to_string()),
             format: Some("dmg".to_string()),
-            version: "1.2.3".to_string(),
+            version: Some("1.2.3".to_string()),
             channel: Some("stable".to_string()),
             project_id: Some("proj_123".to_string()),
             url: Some("https://cdn.example.test/MyApp-1.2.3.dmg".to_string()),
+            signature: None,
+            signature_source: None,
             release_notes: Some("Bug fixes".to_string()),
             release_notes_file: None,
             idempotency_key: Some("idem_abc".to_string()),
@@ -187,11 +199,11 @@ mod tests {
     }
 
     #[test]
-    fn create_release_forwards_platform_arch_and_format_exactly_as_given() {
+    fn publish_release_forwards_platform_arch_and_format_exactly_as_given() {
         let artifact = write_fake_artifact();
         let api = FakeReleaseApiClient::default();
 
-        create_release(
+        publish_release(
             &api,
             &BarrelConfig::default(),
             "brl_service_test".to_string(),
@@ -209,11 +221,11 @@ mod tests {
     }
 
     #[test]
-    fn create_release_passes_the_idempotency_key_on_the_request() {
+    fn publish_release_passes_the_idempotency_key_on_the_request() {
         let artifact = write_fake_artifact();
         let api = FakeReleaseApiClient::default();
 
-        create_release(
+        publish_release(
             &api,
             &BarrelConfig::default(),
             "brl_service_test".to_string(),
@@ -227,19 +239,20 @@ mod tests {
     }
 
     #[test]
-    fn create_release_falls_back_to_config_when_flags_are_omitted() {
+    fn publish_release_falls_back_to_config_when_flags_are_omitted() {
         let artifact = write_fake_artifact();
         let api = FakeReleaseApiClient::default();
         let config = BarrelConfig {
             project_id: Some("proj_from_config".to_string()),
             default_channel: Some("beta".to_string()),
+            ..Default::default()
         };
 
         let mut input = args(artifact.path());
         input.project_id = None;
         input.channel = None;
 
-        create_release(
+        publish_release(
             &api,
             &config,
             "brl_service_test".to_string(),
@@ -254,14 +267,34 @@ mod tests {
     }
 
     #[test]
-    fn create_release_fails_without_calling_the_api_when_no_project_id_is_available() {
+    fn publish_release_fails_without_calling_the_api_when_no_project_id_is_available() {
         let artifact = write_fake_artifact();
         let api = FakeReleaseApiClient::default();
 
         let mut input = args(artifact.path());
         input.project_id = None;
 
-        let result = create_release(
+        let result = publish_release(
+            &api,
+            &BarrelConfig::default(),
+            "brl_service_test".to_string(),
+            input,
+            OutputFormat::Text,
+        );
+
+        assert!(result.is_err());
+        assert_eq!(api.requests.borrow().len(), 0);
+    }
+
+    #[test]
+    fn publish_release_fails_without_calling_the_api_when_no_version_is_resolvable() {
+        let artifact = write_fake_artifact();
+        let api = FakeReleaseApiClient::default();
+
+        let mut input = args(artifact.path());
+        input.version = None;
+
+        let result = publish_release(
             &api,
             &BarrelConfig::default(),
             "brl_service_test".to_string(),
@@ -281,7 +314,7 @@ mod tests {
         let mut input = args(artifact.path());
         input.dry_run = true;
 
-        create_release(
+        publish_release(
             &api,
             &BarrelConfig::default(),
             "brl_service_test".to_string(),
@@ -302,7 +335,7 @@ mod tests {
         input.dry_run = true;
         input.project_id = None;
 
-        let result = create_release(
+        let result = publish_release(
             &api,
             &BarrelConfig::default(),
             "brl_service_test".to_string(),
@@ -316,20 +349,7 @@ mod tests {
 
     #[test]
     fn success_hint_does_not_suggest_registering_the_same_version_again() {
-        let request = api_client::CreateReleaseRequest {
-            project_id: "proj_123".to_string(),
-            bearer_token: "brl_service_test".to_string(),
-            idempotency_key: None,
-            payload: api_client::CreateReleasePayload {
-                channel_id: "stable".to_string(),
-                version: "1.2.3".to_string(),
-                release_notes: String::new(),
-                ramp_percentage: 100,
-                artifacts: vec![],
-            },
-        };
-
-        let summary = registration_summary(&request);
+        let summary = registration_summary();
         assert!(summary.contains("All artifacts were registered together"));
         assert!(!summary.contains("release create"));
     }
@@ -339,7 +359,6 @@ mod tests {
             channel_id: "stable".to_string(),
             version: "1.2.3".to_string(),
             release_notes: String::new(),
-            ramp_percentage: 100,
             artifacts: vec![api_client::ReleaseArtifactInput {
                 filename: "MyApp.dmg".to_string(),
                 platform: "sparkle".to_string(),
@@ -387,6 +406,7 @@ mod tests {
     #[test]
     fn render_success_json_contains_only_the_release_no_human_text() {
         let release = api_client::Release {
+            channel_key: Some("stable".into()),
             id: "rel_1".to_string(),
             channel_id: "stable".to_string(),
             version: "1.2.3".to_string(),
@@ -401,13 +421,12 @@ mod tests {
                 channel_id: "stable".to_string(),
                 version: "1.2.3".to_string(),
                 release_notes: String::new(),
-                ramp_percentage: 100,
                 artifacts: vec![],
             },
         };
 
         let rendered = render_success(&release, &request, OutputFormat::Json).unwrap();
-        assert!(!rendered.contains("Created release"));
+        assert!(!rendered.contains("Published release"));
         assert!(!rendered.contains("Next:"));
         assert!(!rendered.contains("brl_service_test"));
         let parsed: api_client::Release = serde_json::from_str(&rendered).unwrap();

@@ -1,9 +1,9 @@
 /// Explicit aliases for anticipated command mistakes; unknown input is never guessed.
 const COMMAND_HINTS: &[(&str, &str)] = &[
-    ("publish", "barrel release create"),
-    ("push", "barrel release create"),
-    ("create", "barrel release create"),
-    ("register", "barrel release create"),
+    ("publish", "barrel release publish"),
+    ("push", "barrel release publish"),
+    ("create", "barrel release publish"),
+    ("register", "barrel release publish"),
 ];
 
 /// Suggests a command only when the input matches a known mistake.
@@ -21,8 +21,8 @@ mod tests {
 
     #[test]
     fn command_hint_recognizes_anticipated_wrong_commands() {
-        assert_eq!(command_hint("publish"), Some("barrel release create"));
-        assert_eq!(command_hint("push"), Some("barrel release create"));
+        assert_eq!(command_hint("publish"), Some("barrel release publish"));
+        assert_eq!(command_hint("push"), Some("barrel release publish"));
     }
 
     #[test]

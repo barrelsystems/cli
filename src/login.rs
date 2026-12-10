@@ -74,7 +74,7 @@ pub fn run(
             println!(r#"{{"signedIn":true}}"#);
         }
         OutputFormat::Text => {
-            println!("\nSigned in. `barrel release create` will use this session automatically.");
+            println!("\nSigned in. `barrel release publish` will use this session automatically.");
         }
     }
 

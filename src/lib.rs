@@ -4,15 +4,17 @@ pub mod checksum;
 pub mod cli;
 mod command_hint;
 pub mod config;
+mod delete_release;
 mod device_auth;
 pub mod exit_code;
 mod http_client;
 pub mod login;
-mod release;
-mod release_control;
+mod promote_release;
+mod publish_release;
 mod session;
 mod terminal;
 mod update_notice;
+mod version_resolution;
 
 pub use command_hint::command_hint;
 
@@ -92,10 +94,12 @@ fn api_base_url() -> String {
 }
 
 const QUICKSTART: &str = "\
-barrel registers a release with Barrel for an artifact you've already built, signed, and hosted.
+barrel registers a release with Barrel after you have
+built, signed, and hosted the artifact.
 
 Quickstart:
-  barrel release create --artifact <path> --platform <platform> --arch <arch>
+  <build your artifact>
+  barrel release publish --artifact <path> --platform <platform> --arch <arch>
     --format <format> --version <version> --url <url> --project-id <id> --channel <channel>
 
 Run `barrel --help` for the full command reference.";
@@ -107,7 +111,7 @@ fn run_inner(cli: Cli, terminal: terminal::Terminal) -> Result<(), RunError> {
             if output == OutputFormat::Json {
                 println!(
                     "{}",
-                    serde_json::json!({"name": "barrel", "version": env!("CARGO_PKG_VERSION"), "commands": ["release create", "release ramp", "release hold", "release lift", "login", "logout"]})
+                    serde_json::json!({"name": "barrel", "version": env!("CARGO_PKG_VERSION"), "commands": ["release publish", "release promote", "release delete", "login", "logout"]})
                 );
             } else {
                 terminal.introduction("Release control", concat!("v", env!("CARGO_PKG_VERSION")));
@@ -129,17 +133,19 @@ fn run_inner(cli: Cli, terminal: terminal::Terminal) -> Result<(), RunError> {
             Ok(())
         }
         Some(Commands::Release(cmd)) => match cmd.command {
-            ReleaseCommands::Create(args) => {
+            ReleaseCommands::Publish(args) => {
                 let config =
                     config::load(&args.config).map_err(|e| RunError::Config(e.to_string()))?;
                 let bearer_token = resolve_bearer_token(&session::KeychainSessionStore)?;
 
                 let api = api_client::HttpReleaseApiClient::new(api_base_url());
                 terminal.heading(
-                    "Release",
+                    "Publish",
                     &format!(
                         "{} / {}",
-                        args.version,
+                        args.version
+                            .as_deref()
+                            .unwrap_or("version from project file"),
                         args.channel
                             .as_deref()
                             .or(config.default_channel.as_deref())
@@ -147,46 +153,47 @@ fn run_inner(cli: Cli, terminal: terminal::Terminal) -> Result<(), RunError> {
                     ),
                 );
                 terminal.note("Your artifact stays at its existing URL.\n");
-                release::create_release(&api, &config, bearer_token, args, output, terminal)
+                publish_release::publish_release(
+                    &api,
+                    &config,
+                    bearer_token,
+                    *args,
+                    output,
+                    terminal,
+                )
             }
-            ReleaseCommands::Ramp(args) => run_release_control(
-                args.control,
-                release_control::Change::Ramp(args.percentage),
-                output,
-                terminal,
-            ),
-            ReleaseCommands::Hold(args) => run_release_control(
-                args.control,
-                release_control::Change::Hold(args.reason),
-                output,
-                terminal,
-            ),
-            ReleaseCommands::Lift(args) => {
-                run_release_control(args, release_control::Change::Lift, output, terminal)
+            ReleaseCommands::Promote(args) => {
+                let config =
+                    config::load(&args.config).map_err(|e| RunError::Config(e.to_string()))?;
+                let bearer_token = resolve_bearer_token(&session::KeychainSessionStore)?;
+
+                let api = api_client::HttpReleaseApiClient::new(api_base_url());
+                terminal.heading(
+                    "Promote release",
+                    &format!("{} → {}", args.release_id, args.to_channel),
+                );
+                terminal.note(
+                    "This registers release metadata only -- you're still \
+                     responsible for publishing the artifact to the target channel's real update feed.\n",
+                );
+                promote_release::promote_release(
+                    &api,
+                    &config,
+                    bearer_token,
+                    args,
+                    output,
+                    terminal,
+                )
+            }
+            ReleaseCommands::Delete(args) => {
+                let config =
+                    config::load(&args.config).map_err(|e| RunError::Config(e.to_string()))?;
+                let bearer_token = resolve_bearer_token(&session::KeychainSessionStore)?;
+
+                let api = api_client::HttpReleaseApiClient::new(api_base_url());
+                terminal.heading("Delete release", &args.release_id);
+                delete_release::delete_release(&api, &config, bearer_token, args, output, terminal)
             }
         },
     }
-}
-
-fn run_release_control(
-    args: cli::ReleaseControlArgs,
-    change: release_control::Change,
-    output: OutputFormat,
-    terminal: terminal::Terminal,
-) -> Result<(), RunError> {
-    let config = config::load(&args.config).map_err(|error| RunError::Config(error.to_string()))?;
-    let bearer_token = resolve_bearer_token(&session::KeychainSessionStore)?;
-    let api = api_client::HttpReleaseApiClient::new(api_base_url());
-
-    release_control::run(
-        &api,
-        &config,
-        bearer_token,
-        release_control::Options {
-            args,
-            change,
-            output,
-            terminal,
-        },
-    )
 }

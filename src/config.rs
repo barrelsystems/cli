@@ -1,6 +1,16 @@
 use serde::Deserialize;
 use std::path::Path;
 
+/// Explicit framework selection avoids mistaking a Tauri frontend
+/// package.json for the application version source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Framework {
+    Electron,
+    Tauri,
+    Sparkle,
+}
+
 /// `barrel.jsonc`'s own shape: settings a developer commits, each also
 /// flag-overridable at the CLI layer. The service token is deliberately
 /// absent -- it's env-var-only, never read from or written to this file.
@@ -10,6 +20,7 @@ pub struct BarrelConfig {
     pub project_id: Option<String>,
     #[serde(rename = "defaultChannel")]
     pub default_channel: Option<String>,
+    pub framework: Option<Framework>,
 }
 
 #[derive(Debug, thiserror::Error)]

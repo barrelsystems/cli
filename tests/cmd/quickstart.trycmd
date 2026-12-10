@@ -1,9 +1,11 @@
 ```
 $ barrel
-barrel registers a release with Barrel for an artifact you've already built, signed, and hosted.
+barrel registers a release with Barrel after you have
+built, signed, and hosted the artifact.
 
 Quickstart:
-  barrel release create --artifact <path> --platform <platform> --arch <arch>
+  <build your artifact>
+  barrel release publish --artifact <path> --platform <platform> --arch <arch>
     --format <format> --version <version> --url <url> --project-id <id> --channel <channel>
 
 Run `barrel --help` for the full command reference.
