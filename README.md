@@ -29,10 +29,10 @@ Windows x64, in PowerShell:
 irm https://barrel.codes/install.ps1 | iex
 ```
 
-Or install the early-access beta through npm:
+Or install the early-access CLI through npm:
 
 ```sh
-npm install --global @barrel-kit/cli@0.1.0-beta.1
+npm install --global @barrel-kit/cli
 ```
 
 The same package works with pnpm, Yarn and Bun. Standalone installers verify the

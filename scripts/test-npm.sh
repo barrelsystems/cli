@@ -35,7 +35,7 @@ fi
 MOCK
 chmod +x "$temporary/bin/npm"
 (cd "$temporary" && bash "$scripts/publish-npm.sh" package.tgz @example/cli 0.1.0-beta.1)
-grep -Fq -- '--provenance --ignore-scripts --tag beta' "$temporary/commands"
+grep -Fq -- '--provenance --ignore-scripts --tag latest' "$temporary/commands"
 : > "$temporary/commands"
 bash "$scripts/publish-npm.sh" "$temporary/package.tgz" @example/cli 0.1.0-beta.1
 

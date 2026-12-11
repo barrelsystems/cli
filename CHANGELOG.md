@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta.2
+
+- Register and inspect externally distributed releases without rollout or eligibility controls.
+- Promote release registrations between channels and delete registrations from the CLI.
+- Harden npm/Homebrew publication and add checksum-verified shell and PowerShell installers.
+
 ## 0.1.0-beta.1
 
 Initial early-access beta. APIs and supported installation paths may change
